@@ -1,34 +1,41 @@
-name: Daily Build
+name: Build APK
 
 on:
-  # 每天 UTC 09:00、18:00 触发（北京时间 17:00、次日 02:00）
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+  # 支持在 GitHub Actions 页面一键手动触发打包
+  workflow_dispatch:
+  # 每天 UTC 09:00、18:00 定时检查（有新提交才打包）
   schedule:
     - cron: '0 9,18 * * *'
-  # 也支持手动触发
-  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # 检查过去 24 小时内是否有新提交，没有则跳过构建，避免重复打包
   check:
     runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check for recent commits
+      - name: Check whether build is needed
         id: check
         run: |
-          # 手动触发时无条件构建
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" != "schedule" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # 定时触发：仅当过去 24 小时内有新提交才构建
           if [ -n "$(git log --since='24 hours ago' --oneline)" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_build=false" >> "$GITHUB_OUTPUT"
-            echo "过去 24 小时无新提交，跳过构建"
+            echo "过去 24 小时无新提交，跳过定时构建"
           fi
 
   build:
@@ -36,24 +43,21 @@ jobs:
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # 发布 Release 需要写权限
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # 与 Android Studio 自带的 JetBrains Runtime 21 保持一致
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: 'jetbrains'
           java-version: '21'
         env:
-          # jetbrains 安装器通过 GitHub API 查询版本，带上 token 避免被限流
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # web 模块的 preBuild 会执行 `pnpm run build` 构建前端，必须准备好 Node + pnpm
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -66,7 +70,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: web-ui/pnpm-lock.yaml
 
-      # gradle 的 buildWebUi 任务只跑 build 不跑 install，需在此提前安装依赖
       - name: Install web-ui dependencies
         working-directory: web-ui
         run: pnpm install --frozen-lockfile
@@ -80,34 +83,76 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
 
       - name: Prepare build files
+        env:
+          KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+          SIGNING_CONFIG: ${{ secrets.SIGNING_CONFIG }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          # 解码base64编码的keystore文件
-          echo "${{ secrets.KEY_BASE64 }}" | base64 -d > app/app.key
+          if [ -n "$KEY_BASE64" ] && [ -n "$SIGNING_CONFIG" ]; then
+            echo "$KEY_BASE64" | base64 -d > app/app.key
+            printf "%s\n" "$SIGNING_CONFIG" > local.properties
+          else
+            echo "未配置自定义签名 Secret，自动生成签名密钥..."
+            keytool -genkeypair -v \
+              -keystore app/app.key \
+              -alias rikkahub \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass rikkahub123 -keypass rikkahub123 \
+              -dname "CN=RikkaHub Custom, OU=Dev, O=Custom, L=Local, ST=Local, C=CN"
+            printf "storeFile=app.key\nstorePassword=rikkahub123\nkeyAlias=rikkahub\nkeyPassword=rikkahub123\n" > local.properties
+          fi
 
-          # 写入签名配置到local.properties
-          echo "${{ secrets.SIGNING_CONFIG }}" > local.properties
-
-          # 写入Google Services配置
-          echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > app/google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf "%s\n" "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          else
+            APP_ID=$(sed -n 's/^ *applicationId *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+            APP_ID=${APP_ID:-me.rerere.rikkahub}
+            python3 - "$APP_ID" << 'PYEOF'
+          import json, sys
+          app_id = sys.argv[1]
+          pkgs = []
+          for p in [app_id, f"{app_id}.debug", "me.rerere.rikkahub", "me.rerere.rikkahub.debug"]:
+              if p not in pkgs:
+                  pkgs.append(p)
+          data = {
+              "project_info": {
+                  "project_number": "123456789012",
+                  "project_id": "rikkahub-custom-dev",
+                  "storage_bucket": "rikkahub-custom-dev.appspot.com"
+              },
+              "client": [
+                  {
+                      "client_info": {
+                          "mobilesdk_app_id": f"1:123456789012:android:{i+1:022d}",
+                          "android_client_info": {"package_name": pkg}
+                      },
+                      "api_key": [{"current_key": "AIzaSyDummyKeyForRikkaHubCustomBuild000"}]
+                  }
+                  for i, pkg in enumerate(pkgs)
+              ],
+              "configuration_version": "1"
+          }
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PYEOF
+          fi
 
       - name: Gradle Build
         run: |
           chmod +x gradlew
           ./gradlew assembleGithubRelease
 
-      # 把 APK 直接发布为 Prerelease，用户点链接即可下载单个 apk，无需登录、无需解压
-      - name: Publish nightly prerelease
+      - name: Publish latest build release
         uses: softprops/action-gh-release@v2
         if: success()
         with:
-          tag_name: nightly            # 固定 tag，每晚覆盖同一个「最新每日构建」
-          name: Nightly Build
+          tag_name: nightly
+          name: Latest Build (自动构建)
           prerelease: true
           body: |
-            自动每日构建（commit `${{ github.sha }}`）
+            基于提交 `${{ github.sha }}` 自动编译生成。
 
-            > ⚠️ 开发版本，可能不稳定，仅供测试。
-          # mapping.txt 用于还原混淆后的崩溃堆栈，所有 ABI 的 APK 共用这一份
+            - 手机安装通常下载 **`app-github-arm64-v8a-release.apk`** 即可（电脑模拟器可下载 `x86_64` 或 `universal` 版本）。
           files: |
             app/build/outputs/apk/github/release/*.apk
             app/build/outputs/mapping/githubRelease/mapping.txt
