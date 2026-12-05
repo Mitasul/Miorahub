@@ -283,7 +283,7 @@ private fun buildMermaidHtml(
 
                         ctx.font = '14px Arial';
                         ctx.fillStyle = '${onBackground}';
-                        ctx.fillText('github.com/Mitasul/rikkahub', 20, canvas.height - 10);
+                        ctx.fillText('github.com/Mitasul/Miorahub', 20, canvas.height - 10);
 
                         const pngBase64 = canvas.toDataURL('image/png').split(',')[1];
                         AndroidInterface.exportImage(pngBase64);

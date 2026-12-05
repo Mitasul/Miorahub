@@ -874,7 +874,7 @@
   <string name="setting_page_search_title">Search Service</string>
   <string name="setting_page_share">Share</string>
   <string name="setting_page_share_desc">Share this app with friends</string>
-  <string name="setting_page_share_text">Miorahub - Open Source Android AI Assistant\n\nGitHub: https://github.com/Mitasul/rikkahub</string>
+  <string name="setting_page_share_text">Miorahub - Open Source Android AI Assistant\n\nGitHub: https://github.com/Mitasul/Miorahub</string>
   <string name="setting_page_sponsor_alert_confirm">Donate</string>
   <string name="setting_page_sponsor_alert_desc">You have launched the app over 100 times! If you enjoy using it, please consider supporting the developer.</string>
   <string name="setting_page_sponsor_alert_dismiss">Not Now</string>
@@ -985,6 +985,9 @@
   <string name="setting_provider_page_search_providers">Search providers</string>
   <string name="setting_provider_page_recommend">Recommended providers</string>
   <string name="setting_provider_page_select_all">Select All (%1$d)</string>
+  <string name="setting_provider_page_batch_select">Batch Select</string>
+  <string name="setting_provider_page_batch_delete_count">Delete (%1$d)</string>
+  <string name="setting_provider_page_batch_delete_confirm">Are you sure you want to delete the %1$d selected models?</string>
   <string name="setting_provider_page_select_from_gallery">Select from Gallery</string>
   <string name="setting_provider_page_service_account_email">Service Account Email</string>
   <string name="setting_provider_page_test">Test</string>

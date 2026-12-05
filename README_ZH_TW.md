@@ -13,7 +13,7 @@
 
 ## 🚀 下載安裝
 
-🔗 **[前往 GitHub Releases 下載最新 APK 安裝檔](https://github.com/Mitasul/rikkahub/releases)**
+🔗 **[前往 GitHub Releases 下載最新 APK 安裝檔](https://github.com/Mitasul/Miorahub/releases)**
 
 ## ✨ 功能特色
 

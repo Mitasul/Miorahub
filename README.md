@@ -13,7 +13,7 @@ A native Android LLM chat client supporting multi-provider switching, MCP, Skill
 
 ## 🚀 Download
 
-🔗 **[Download Latest APK from GitHub Releases](https://github.com/Mitasul/rikkahub/releases)**
+🔗 **[Download Latest APK from GitHub Releases](https://github.com/Mitasul/Miorahub/releases)**
 
 ## ✨ Features
 

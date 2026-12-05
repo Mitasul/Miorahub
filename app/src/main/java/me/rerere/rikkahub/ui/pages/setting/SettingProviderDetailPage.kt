@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -38,8 +40,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -57,6 +61,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -70,6 +76,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -99,11 +106,13 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Connect
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FloppyDisk
 import me.rerere.hugeicons.stroke.Package01
 import me.rerere.hugeicons.stroke.Refresh01
+import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share01
 import me.rerere.hugeicons.stroke.Tick01
@@ -499,6 +508,32 @@ private fun ModelList(
         }
     }
     var expanded by rememberSaveable { mutableStateOf(true) }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Uuid>()) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+
+    // 移除已被删除的模型 ID；列表为空时自动退出多选模式
+    val validModelIds = remember(providerSetting.models) { providerSetting.models.mapTo(HashSet()) { it.id } }
+    val activeSelectedIds = remember(selectedIds, validModelIds) { selectedIds.intersect(validModelIds) }
+    if (selectionMode && providerSetting.models.isEmpty()) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    val displayedModels = remember(providerSetting.models, searchQuery) {
+        if (searchQuery.isBlank()) {
+            providerSetting.models
+        } else {
+            providerSetting.models.filterByKeywords(searchQuery)
+        }
+    }
+
     val lazyListState = rememberLazyListState()
     val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
         onUpdateProvider(providerSetting.moveMove(from.index, to.index))
@@ -512,61 +547,204 @@ private fun ModelList(
                 icon = HugeIcons.Package01,
             )
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .floatingToolbarVerticalNestedScroll(
-                        expanded = expanded,
-                        onExpand = { expanded = true },
-                        onCollapse = { expanded = false },
-                    ),
-                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 128.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                state = lazyListState
-            ) {
-                items(providerSetting.models, key = { it.id }) { item ->
-                    ReorderableItem(
-                        state = reorderableLazyListState,
-                        key = item.id
-                    ) { isDragging ->
-                        ModelCard(
-                            model = item,
-                            onDelete = {
-                                onUpdateProvider(providerSetting.delModel(item))
-                            },
-                            onEdit = { editedModel ->
-                                onUpdateProvider(providerSetting.editModel(editedModel))
-                            },
-                            parentProvider = providerSetting,
-                            modifier = longPressReorder(isDragging),
-                        )
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (selectionMode || providerSetting.models.size > 4) {
+                    TextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        placeholder = { Text(stringResource(R.string.setting_provider_page_filter_placeholder)) },
+                        leadingIcon = { Icon(HugeIcons.Search01, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(HugeIcons.Cancel01, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = CircleShape,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .floatingToolbarVerticalNestedScroll(
+                            expanded = expanded,
+                            onExpand = { expanded = true },
+                            onCollapse = { expanded = false },
+                        ),
+                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 128.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    state = lazyListState
+                ) {
+                    items(displayedModels, key = { it.id }) { item ->
+                        ReorderableItem(
+                            state = reorderableLazyListState,
+                            key = item.id
+                        ) { isDragging ->
+                            ModelCard(
+                                model = item,
+                                selectionMode = selectionMode,
+                                selected = item.id in activeSelectedIds,
+                                onToggleSelect = {
+                                    selectedIds = if (item.id in activeSelectedIds) {
+                                        activeSelectedIds - item.id
+                                    } else {
+                                        activeSelectedIds + item.id
+                                    }
+                                },
+                                onEnterSelectionMode = {
+                                    selectionMode = true
+                                    selectedIds = setOf(item.id)
+                                },
+                                onDelete = {
+                                    onUpdateProvider(providerSetting.delModel(item))
+                                },
+                                onEdit = { editedModel ->
+                                    onUpdateProvider(providerSetting.editModel(editedModel))
+                                },
+                                parentProvider = providerSetting,
+                                modifier = longPressReorder(
+                                    isDragging,
+                                    enabled = !selectionMode && searchQuery.isBlank()
+                                ),
+                            )
+                        }
                     }
                 }
             }
         }
         HorizontalFloatingToolbar(
-            expanded = expanded,
+            expanded = if (selectionMode) true else expanded,
             colors = CustomColors.floatingToolbarColors,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset(y = -ScreenOffset),
+            leadingContent = if (!selectionMode && providerSetting.models.isNotEmpty()) {
+                {
+                    IconButton(
+                        onClick = {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        }
+                    ) {
+                        Icon(
+                            HugeIcons.CheckList,
+                            contentDescription = stringResource(R.string.setting_provider_page_batch_select)
+                        )
+                    }
+                }
+            } else null,
         ) {
-            AddModelButton(
-                remoteModels = remoteModels,
-                onRefresh = { refreshCount++ },
-                selectedModels = providerSetting.models,
-                onAddModel = {
-                    onUpdateProvider(providerSetting.addModel(it))
-                },
-                onRemoveModel = {
-                    onUpdateProvider(providerSetting.delModel(it))
-                },
-                expanded = expanded,
-                parentProvider = providerSetting,
-                onUpdateProvider = onUpdateProvider
-            )
+            if (selectionMode) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        }
+                    ) {
+                        Icon(HugeIcons.Cancel01, contentDescription = stringResource(R.string.cancel))
+                    }
+
+                    val allDisplayedSelected = displayedModels.isNotEmpty() &&
+                        displayedModels.all { it.id in activeSelectedIds }
+                    TextButton(
+                        onClick = {
+                            val displayedSet = displayedModels.mapTo(HashSet()) { it.id }
+                            selectedIds = if (allDisplayedSelected) {
+                                activeSelectedIds - displayedSet
+                            } else {
+                                activeSelectedIds + displayedSet
+                            }
+                        },
+                        enabled = displayedModels.isNotEmpty(),
+                    ) {
+                        Text(
+                            if (allDisplayedSelected) {
+                                stringResource(R.string.chat_page_deselect_all)
+                            } else {
+                                stringResource(R.string.setting_provider_page_select_all, displayedModels.size)
+                            }
+                        )
+                    }
+
+                    Button(
+                        onClick = { showBatchDeleteDialog = true },
+                        enabled = activeSelectedIds.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(HugeIcons.Delete01, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            stringResource(
+                                R.string.setting_provider_page_batch_delete_count,
+                                activeSelectedIds.size
+                            )
+                        )
+                    }
+                }
+            } else {
+                AddModelButton(
+                    remoteModels = remoteModels,
+                    onRefresh = { refreshCount++ },
+                    selectedModels = providerSetting.models,
+                    onAddModel = {
+                        onUpdateProvider(providerSetting.addModel(it))
+                    },
+                    onRemoveModel = {
+                        onUpdateProvider(providerSetting.delModel(it))
+                    },
+                    expanded = expanded,
+                    parentProvider = providerSetting,
+                    onUpdateProvider = onUpdateProvider
+                )
+            }
         }
+    }
+
+    RikkaConfirmDialog(
+        show = showBatchDeleteDialog,
+        title = stringResource(R.string.confirm_delete),
+        confirmText = stringResource(R.string.delete),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            val toRemove = activeSelectedIds
+            showBatchDeleteDialog = false
+            selectionMode = false
+            selectedIds = emptySet()
+            onUpdateProvider(
+                providerSetting.copyProvider(
+                    models = providerSetting.models.filterNot { it.id in toRemove }
+                )
+            )
+        },
+        onDismiss = { showBatchDeleteDialog = false },
+    ) {
+        Text(
+            stringResource(
+                R.string.setting_provider_page_batch_delete_confirm,
+                activeSelectedIds.size
+            )
+        )
     }
 }
 
@@ -1272,6 +1450,10 @@ private fun ModelContextLengthSelector(
 private fun ModelCard(
     model: Model,
     modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onEnterSelectionMode: () -> Unit = {},
     onDelete: () -> Unit,
     onEdit: (Model) -> Unit,
     parentProvider: ProviderSetting
@@ -1363,11 +1545,21 @@ private fun ModelCard(
     }
 
     Card(
-        onClick = { dialogState.open(model.copy()) },
+        onClick = {
+            if (selectionMode) {
+                onToggleSelect()
+            } else {
+                dialogState.open(model.copy())
+            }
+        },
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = CustomColors.listItemColors.containerColor
+            containerColor = if (selectionMode && selected) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                CustomColors.listItemColors.containerColor
+            }
         ),
     ) {
         Row(
@@ -1414,16 +1606,29 @@ private fun ModelCard(
                 }
             }
 
-            ItemActionMenu(
-                actions = listOf(
-                    ItemAction(
-                        text = stringResource(R.string.delete),
-                        icon = HugeIcons.Delete01,
-                        destructive = true,
-                        onClick = { showDeleteDialog = true },
-                    ),
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.padding(end = 8.dp),
                 )
-            )
+            } else {
+                ItemActionMenu(
+                    actions = listOf(
+                        ItemAction(
+                            text = stringResource(R.string.setting_provider_page_batch_select),
+                            icon = HugeIcons.CheckList,
+                            onClick = onEnterSelectionMode,
+                        ),
+                        ItemAction(
+                            text = stringResource(R.string.delete),
+                            icon = HugeIcons.Delete01,
+                            destructive = true,
+                            onClick = { showDeleteDialog = true },
+                        ),
+                    )
+                )
+            }
         }
     }
 

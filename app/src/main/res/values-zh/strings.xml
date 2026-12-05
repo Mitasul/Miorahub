@@ -843,7 +843,7 @@
   <string name="setting_page_search_title">搜索服务</string>
   <string name="setting_page_share">分享</string>
   <string name="setting_page_share_desc">分享本APP给朋友</string>
-  <string name="setting_page_share_text">Miorahub - 开源安卓AI助手\n\nGitHub: https://github.com/Mitasul/rikkahub</string>
+  <string name="setting_page_share_text">Miorahub - 开源安卓AI助手\n\nGitHub: https://github.com/Mitasul/Miorahub</string>
   <string name="setting_page_sponsor_alert_confirm">捐赠</string>
   <string name="setting_page_sponsor_alert_desc">您已启动应用超过100次！如果您喜欢使用它，请考虑支持开发者。</string>
   <string name="setting_page_sponsor_alert_dismiss">暂不</string>
@@ -953,6 +953,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_search_providers">搜索提供商</string>
   <string name="setting_provider_page_recommend">推荐提供商</string>
   <string name="setting_provider_page_select_all">全选（%1$d）</string>
+  <string name="setting_provider_page_batch_select">批量管理</string>
+  <string name="setting_provider_page_batch_delete_count">删除（%1$d）</string>
+  <string name="setting_provider_page_batch_delete_confirm">确定要批量删除选中的 %1$d 个模型吗？</string>
   <string name="setting_provider_page_select_from_gallery">从相册选择</string>
   <string name="setting_provider_page_service_account_email">服务账户邮箱</string>
   <string name="setting_provider_page_test">测试</string>

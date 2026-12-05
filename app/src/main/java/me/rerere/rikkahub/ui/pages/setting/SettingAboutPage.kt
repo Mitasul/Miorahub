@@ -204,15 +204,15 @@ fun SettingAboutPage() {
                     val contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     CardGroup {
                         item(
-                            onClick = { context.openUrl("https://github.com/Mitasul/rikkahub") },
+                            onClick = { context.openUrl("https://github.com/Mitasul/Miorahub") },
                             leadingContent = { CardGroupIcon(HugeIcons.Github, containerColor = containerColor, contentColor = contentColor) },
-                            supportingContent = { Text("https://github.com/Mitasul/rikkahub") },
+                            supportingContent = { Text("https://github.com/Mitasul/Miorahub") },
                             headlineContent = { Text(stringResource(R.string.about_page_github)) },
                         )
                         item(
-                            onClick = { context.openUrl("https://github.com/Mitasul/rikkahub/blob/master/LICENSE") },
+                            onClick = { context.openUrl("https://github.com/Mitasul/Miorahub/blob/master/LICENSE") },
                             leadingContent = { CardGroupIcon(HugeIcons.File02, containerColor = containerColor, contentColor = contentColor) },
-                            supportingContent = { Text("https://github.com/Mitasul/rikkahub/blob/master/LICENSE") },
+                            supportingContent = { Text("https://github.com/Mitasul/Miorahub/blob/master/LICENSE") },
                             headlineContent = { Text(stringResource(R.string.about_page_license)) },
                         )
                     }

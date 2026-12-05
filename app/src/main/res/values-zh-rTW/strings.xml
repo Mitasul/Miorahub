@@ -798,7 +798,7 @@
   <string name="setting_page_search_title">搜尋服務</string>
   <string name="setting_page_share">分享</string>
   <string name="setting_page_share_desc">分享本APP給朋友</string>
-  <string name="setting_page_share_text">Miorahub - 開源安卓AI助手\n\nGitHub: https://github.com/Mitasul/rikkahub</string>
+  <string name="setting_page_share_text">Miorahub - 開源安卓AI助手\n\nGitHub: https://github.com/Mitasul/Miorahub</string>
   <string name="setting_page_sponsor_alert_confirm">捐款</string>
   <string name="setting_page_sponsor_alert_desc">您已啟動應用程式超過 100 次！如果您喜歡使用它，請考慮支持開發者。</string>
   <string name="setting_page_sponsor_alert_dismiss">稍後再說</string>
@@ -906,6 +906,9 @@
   <string name="setting_provider_page_search_providers">搜尋提供者</string>
   <string name="setting_provider_page_recommend">推薦提供者</string>
   <string name="setting_provider_page_select_all">全選 (%1$d)</string>
+  <string name="setting_provider_page_batch_select">批次管理</string>
+  <string name="setting_provider_page_batch_delete_count">刪除 (%1$d)</string>
+  <string name="setting_provider_page_batch_delete_confirm">確定要批次刪除選取的 %1$d 個模型嗎？</string>
   <string name="setting_provider_page_select_from_gallery">從相簿選擇</string>
   <string name="setting_provider_page_service_account_email">服務帳戶郵箱</string>
   <string name="setting_provider_page_test">測試</string>
