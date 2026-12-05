@@ -199,6 +199,7 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
                     onCheckedChange = {
                         vm.updateSettings { latest -> latest.copy(enableAutoTitle = it) }
                     },
+                    supportingContent = { Text(stringResource(R.string.setting_model_page_enable_auto_title_desc)) },
                     headlineContent = { Text(stringResource(R.string.setting_model_page_enable_auto_title)) },
                 )
                 switchItem(

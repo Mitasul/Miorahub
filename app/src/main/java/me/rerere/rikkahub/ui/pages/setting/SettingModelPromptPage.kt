@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -96,6 +98,15 @@ internal fun PromptSettingsPage(settings: Settings, vm: SettingVM, contentPaddin
                             iconContainerColor = containerColor,
                             iconContentColor = contentColor,
                             onClick = { editing = it },
+                            onToggleEnabled = when (slot) {
+                                PromptSlot.TITLE -> { enabled ->
+                                    vm.updateSettings { latest -> latest.copy(enableAutoTitle = enabled) }
+                                }
+                                PromptSlot.SUGGESTION -> { enabled ->
+                                    vm.updateSettings { latest -> latest.copy(enableSuggestion = enabled) }
+                                }
+                                else -> null
+                            },
                         )
                     }
                 }
@@ -108,6 +119,20 @@ internal fun PromptSettingsPage(settings: Settings, vm: SettingVM, contentPaddin
             title = stringResource(slot.title),
             description = stringResource(slot.variables),
             value = slot.get(settings),
+            enabled = when (slot) {
+                PromptSlot.TITLE -> settings.enableAutoTitle
+                PromptSlot.SUGGESTION -> settings.enableSuggestion
+                else -> null
+            },
+            onEnabledChange = when (slot) {
+                PromptSlot.TITLE -> { enabled ->
+                    vm.updateSettings { latest -> latest.copy(enableAutoTitle = enabled) }
+                }
+                PromptSlot.SUGGESTION -> { enabled ->
+                    vm.updateSettings { latest -> latest.copy(enableSuggestion = enabled) }
+                }
+                else -> null
+            },
             onValueChange = { value -> vm.updateSettings { latest -> slot.set(latest, value) } },
             onReset = { vm.updateSettings { latest -> slot.set(latest, slot.default) } },
             onDismiss = { editing = null },
@@ -168,6 +193,7 @@ private fun CardGroupScope.promptItem(
     iconContainerColor: Color,
     iconContentColor: Color,
     onClick: (PromptSlot) -> Unit,
+    onToggleEnabled: ((Boolean) -> Unit)? = null,
 ) = item(
     onClick = { onClick(slot) },
     leadingContent = {
@@ -185,11 +211,23 @@ private fun CardGroupScope.promptItem(
         )
     },
     trailingContent = {
-        Icon(
-            HugeIcons.ArrowRight01,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-        )
+        if (onToggleEnabled != null) {
+            val checked = when (slot) {
+                PromptSlot.TITLE -> settings.enableAutoTitle
+                PromptSlot.SUGGESTION -> settings.enableSuggestion
+                else -> true
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onToggleEnabled,
+            )
+        } else {
+            Icon(
+                HugeIcons.ArrowRight01,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     },
 )
 
@@ -198,6 +236,8 @@ private fun PromptEditSheet(
     title: String,
     description: String,
     value: String,
+    enabled: Boolean? = null,
+    onEnabledChange: ((Boolean) -> Unit)? = null,
     onValueChange: (String) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
@@ -217,10 +257,22 @@ private fun PromptEditSheet(
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (enabled != null && onEnabledChange != null) {
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onEnabledChange,
+                    )
+                }
+            }
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall,
