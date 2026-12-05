@@ -4,41 +4,32 @@ package me.rerere.rikkahub.data.datastore
 internal fun Settings.normalized(): Settings =
     withBuiltInDefaults().withoutInvalidReferences().withValuesInRange()
 
-// 补齐缺失的内置提供商/助手/TTS，内置提供商和推荐提供商的描述信息始终以代码里的为准
+// 仅同步保留中提供商的描述信息并解除 builtIn 锁定；已删除的提供商不再自动复活
 internal fun Settings.withBuiltInDefaults(): Settings {
-    var providers = this.providers.ifEmpty { DEFAULT_PROVIDERS }.toMutableList()
-    DEFAULT_PROVIDERS.forEach { defaultProvider ->
-        if (providers.none { it.id == defaultProvider.id }) {
-            providers.add(defaultProvider.copyProvider())
-        }
-    }
-    providers = providers.map { provider ->
+    val providers = this.providers.map { provider ->
         val defaultProvider = DEFAULT_PROVIDERS.find { it.id == provider.id }
         val recommendedProvider = RECOMMENDED_PROVIDERS.find { it.id == provider.id }
         when {
             defaultProvider != null -> provider.copyProvider(
-                builtIn = defaultProvider.builtIn,
+                builtIn = false,
                 description = defaultProvider.description,
                 shortDescription = defaultProvider.shortDescription,
             )
 
-            // 描述不落盘，从推荐列表添加的提供商读盘后按 id 补回
             recommendedProvider != null -> provider.copyProvider(
+                builtIn = false,
                 description = recommendedProvider.description,
                 shortDescription = recommendedProvider.shortDescription,
             )
 
+            provider.builtIn -> provider.copyProvider(builtIn = false)
+
             else -> provider
         }
-    }.toMutableList()
+    }
     // 内置助手可以删除，只在一个都不剩时补回，不按 id 逐个补齐
     val assistants = this.assistants.ifEmpty { DEFAULT_ASSISTANTS }
-    val ttsProviders = this.ttsProviders.ifEmpty { DEFAULT_TTS_PROVIDERS }.toMutableList()
-    DEFAULT_TTS_PROVIDERS.forEach { defaultTTSProvider ->
-        if (ttsProviders.none { provider -> provider.id == defaultTTSProvider.id }) {
-            ttsProviders.add(defaultTTSProvider.copyProvider())
-        }
-    }
+    val ttsProviders = this.ttsProviders.ifEmpty { DEFAULT_TTS_PROVIDERS }
     return copy(
         providers = providers,
         assistants = assistants,

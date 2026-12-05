@@ -336,7 +336,6 @@ private fun ProviderConfigureOpenAI(
                     }
                 )
             },
-            enabled = !provider.builtIn,
         )
     }
 

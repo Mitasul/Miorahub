@@ -237,9 +237,23 @@ class SettingsStoreTest {
         }
 
         val settings = store.settingsFlow.value
-        assertEquals(DEFAULT_PROVIDERS.map { it.id }, settings.providers.map { it.id })
+        assertEquals(emptyList<Any>(), settings.providers)
         assertEquals(emptyList<Uuid>(), settings.favoriteModels)
         assertEquals(0, settings.searchServiceSelected)
+    }
+
+    @Test
+    fun `deleted default providers stay deleted across restarts`() = runBlocking {
+        val store = open().store
+        val initial = store.awaitLoaded()
+        assertEquals(DEFAULT_PROVIDERS.map { it.id }, initial.providers.map { it.id })
+        assertTrue(initial.providers.none { it.builtIn })
+
+        val removedId = initial.providers.first().id
+        store.update { latest -> latest.copy(providers = latest.providers.filter { it.id != removedId }) }
+
+        val reloaded = reopened()
+        assertFalse(reloaded.providers.any { it.id == removedId })
     }
 
     @Test
