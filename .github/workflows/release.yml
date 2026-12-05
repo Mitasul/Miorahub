@@ -141,7 +141,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/github/release/*-arm64-v8a-release.apk "dist/rikkahub-${VERSION}-arm64-v8a.apk"
+          cp app/build/outputs/apk/github/release/*-arm64-v8a-release.apk "dist/miorahub-${VERSION}-arm64-v8a.apk"
           cp app/build/outputs/mapping/githubRelease/mapping.txt "dist/mapping-${VERSION}.txt"
           (cd dist && zip -j "mapping-${VERSION}.zip" "mapping-${VERSION}.txt" && rm "mapping-${VERSION}.txt")
           ls -l dist
@@ -159,7 +159,7 @@ jobs:
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: me.rerere.rikkahub
+          packageName: com.mitasul.miorahub
           releaseFiles: app/build/outputs/bundle/playRelease/*.aab
           mappingFile: app/build/outputs/mapping/playRelease/mapping.txt
           releaseName: ${{ steps.version.outputs.version }}
