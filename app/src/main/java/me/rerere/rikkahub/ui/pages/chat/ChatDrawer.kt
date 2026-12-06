@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,10 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -57,7 +61,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.ChartColumn
+import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderAdd
@@ -188,6 +194,10 @@ fun ChatDrawerContent(
     val windowHeight = LocalWindowInfo.current.containerDpSize.height
     val scrollableHeader = windowHeight < 640.dp
 
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Uuid>()) }
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+
     // 抽屉顶部：更新/备份提醒、用户信息、常用入口和文件夹栏
     val drawerHeader: @Composable () -> Unit = {
         Column(
@@ -293,8 +303,45 @@ fun ChatDrawerContent(
                         scope.launch { conversationListState.scrollToItem(0) }
                     },
                 )
+
+                Surface(
+                    onClick = {
+                        selectionMode = !selectionMode
+                        if (!selectionMode) selectedIds = emptySet()
+                    },
+                    shape = CircleShape,
+                    color = if (selectionMode) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.CheckList,
+                        contentDescription = stringResource(R.string.history_page_select),
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .size(16.dp),
+                    )
+                }
             }
         }
+    }
+
+    val loadedConversations = remember(conversations.itemSnapshotList) {
+        conversations.itemSnapshotList.items.mapNotNull { (it as? ConversationListItem.Item)?.conversation }
+    }
+    val validIds = remember(loadedConversations) { loadedConversations.mapTo(HashSet()) { it.id } }
+    val activeSelectedIds = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
+
+    if (selectionMode && loadedConversations.isEmpty()) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
     }
 
     ModalDrawerSheet(
@@ -313,6 +360,19 @@ fun ChatDrawerContent(
                 conversations = conversations,
                 conversationJobs = conversationJobs.keys,
                 listState = conversationListState,
+                selectionMode = selectionMode,
+                selectedIds = activeSelectedIds,
+                onToggleSelect = { target ->
+                    selectedIds = if (target.id in activeSelectedIds) {
+                        activeSelectedIds - target.id
+                    } else {
+                        activeSelectedIds + target.id
+                    }
+                },
+                onEnterSelectionMode = { target ->
+                    selectionMode = true
+                    selectedIds = setOf(target.id)
+                },
                 header = if (scrollableHeader) drawerHeader else null,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -351,8 +411,84 @@ fun ChatDrawerContent(
                 )
             }
 
-            // 助手选择器
-            AssistantPicker(
+            if (selectionMode) {
+                val unpinnedIds = remember(loadedConversations) {
+                    loadedConversations.filter { !it.isPinned }.mapTo(HashSet()) { it.id }
+                }
+                val allSelected = loadedConversations.isNotEmpty() &&
+                    loadedConversations.all { it.id in activeSelectedIds }
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    HugeIcons.Cancel01,
+                                    contentDescription = stringResource(R.string.history_page_exit_selection),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            TextButton(
+                                onClick = { selectedIds = unpinnedIds },
+                                enabled = unpinnedIds.isNotEmpty(),
+                            ) {
+                                Text(stringResource(R.string.history_page_select_unpinned))
+                            }
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        loadedConversations.mapTo(HashSet()) { it.id }
+                                    }
+                                },
+                                enabled = loadedConversations.isNotEmpty(),
+                            ) {
+                                Text(
+                                    if (allSelected) {
+                                        stringResource(R.string.chat_page_deselect_all)
+                                    } else {
+                                        stringResource(R.string.chat_page_select_all)
+                                    }
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { showBatchDeleteDialog = true },
+                            enabled = activeSelectedIds.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(HugeIcons.Delete01, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${stringResource(R.string.delete)} (${activeSelectedIds.size})"
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 助手选择器
+                AssistantPicker(
                 settings = settings,
                 onSelectAssistant = { assistant ->
                     val updateJob = vm.updateSettings { it.copy(assistantId = assistant.id) }
@@ -460,8 +596,41 @@ fun ChatDrawerContent(
                         navController.navigate(Screen.Setting)
                     },
                 )
+                }
             }
         }
+    }
+
+    if (showBatchDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteDialog = false },
+            title = { Text(stringResource(R.string.confirm_delete)) },
+            text = { Text(stringResource(R.string.history_page_delete_selected_text, activeSelectedIds.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = activeSelectedIds
+                        showBatchDeleteDialog = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                        scope.launch {
+                            vm.deleteConversations(toDelete).join()
+                            conversations.refresh()
+                            if (current.id in toDelete) {
+                                navigateToChatPage(navController)
+                            }
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     // 昵称编辑对话框

@@ -361,6 +361,8 @@
   <string name="history_page_cancel">取消</string>
   <string name="history_page_delete">删除</string>
   <string name="history_page_delete_all">删除全部</string>
+  <string name="history_page_select_unpinned">选未置顶</string>
+  <string name="history_page_keep_pinned">保留已置顶的重要对话</string>
   <string name="history_page_delete_all_confirmation">确定要删除所有对话吗？此操作无法撤销。</string>
   <string name="history_page_delete_all_conversations">删除全部对话</string>
   <string name="history_page_new_conversation">新对话</string>

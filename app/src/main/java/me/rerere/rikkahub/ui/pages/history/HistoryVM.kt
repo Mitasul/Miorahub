@@ -40,10 +40,15 @@ class HistoryVM(
         }
     }
 
-    fun deleteAllConversations() {
+    fun deleteAllConversations(keepPinned: Boolean = true) {
         val assistant = assistant.value ?: return
         viewModelScope.launch {
-            chatService.deleteConversationsOfAssistant(assistant.id)
+            if (keepPinned) {
+                val unpinnedIds = conversations.value.filter { !it.isPinned }.map { it.id }
+                unpinnedIds.forEach { chatService.deleteConversation(it) }
+            } else {
+                chatService.deleteConversationsOfAssistant(assistant.id)
+            }
         }
     }
 

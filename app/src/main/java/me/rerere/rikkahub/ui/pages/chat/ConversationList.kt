@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Forward02
+import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Pin
 import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.hugeicons.stroke.Refresh01
@@ -10,6 +12,7 @@ import me.rerere.hugeicons.stroke.Delete01
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +27,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +87,10 @@ fun ColumnScope.ConversationList(
     conversationJobs: Collection<Uuid>,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selectedIds: Set<Uuid> = emptySet(),
+    onToggleSelect: (Conversation) -> Unit = {},
+    onEnterSelectionMode: (Conversation) -> Unit = {},
     header: (@Composable () -> Unit)? = null,
     onClick: (Conversation) -> Unit = {},
     onDelete: (Conversation) -> Unit = {},
@@ -168,6 +177,10 @@ fun ColumnScope.ConversationList(
                     ConversationItem(
                         conversation = item.conversation,
                         selected = item.conversation.id == current.id,
+                        selectionMode = selectionMode,
+                        checked = item.conversation.id in selectedIds,
+                        onToggleSelect = onToggleSelect,
+                        onEnterSelectionMode = onEnterSelectionMode,
                         loading = item.conversation.id in conversationJobs,
                         onClick = onClick,
                         onDelete = onDelete,
@@ -239,6 +252,10 @@ private fun PinnedHeader(
 private fun ConversationItem(
     conversation: Conversation,
     selected: Boolean,
+    selectionMode: Boolean = false,
+    checked: Boolean = false,
+    onToggleSelect: (Conversation) -> Unit = {},
+    onEnterSelectionMode: (Conversation) -> Unit = {},
     loading: Boolean,
     modifier: Modifier = Modifier,
     onDelete: (Conversation) -> Unit = {},
@@ -250,10 +267,10 @@ private fun ConversationItem(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focusManager = LocalFocusManager.current
-    val backgroundColor = if (selected) {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
-    } else {
-        Color.Transparent
+    val backgroundColor = when {
+        selectionMode && checked -> MaterialTheme.colorScheme.secondaryContainer
+        !selectionMode && selected -> MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
+        else -> Color.Transparent
     }
     var showDropdownMenu by remember {
         mutableStateOf(false)
@@ -264,11 +281,21 @@ private fun ConversationItem(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
-                onClick = { onClick(conversation) },
+                onClick = {
+                    if (selectionMode) {
+                        onToggleSelect(conversation)
+                    } else {
+                        onClick(conversation)
+                    }
+                },
                 onLongClick = {
-                    // Also clear chat input focus when the drawer is permanently visible.
+                    // 长按直接跳出批量选择模式（若已在多选模式则切换勾选）
                     focusManager.clearFocus(force = true)
-                    showDropdownMenu = true
+                    if (selectionMode) {
+                        onToggleSelect(conversation)
+                    } else {
+                        onEnterSelectionMode(conversation)
+                    }
                 }
             )
             .background(backgroundColor),
@@ -276,15 +303,16 @@ private fun ConversationItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 12.dp, top = 6.dp, end = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = conversation.title.ifBlank { stringResource(id = R.string.chat_page_new_message) },
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
 
             // 置顶图标
             AnimatedVisibility(conversation.isPinned) {
@@ -306,10 +334,44 @@ private fun ConversationItem(
                         }
                 )
             }
+            if (selectionMode) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            focusManager.clearFocus(force = true)
+                            showDropdownMenu = true
+                        }
+                        .padding(4.dp)
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.MoreVertical,
+                        contentDescription = stringResource(R.string.menu),
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             DropdownMenu(
                 expanded = showDropdownMenu,
                 onDismissRequest = { showDropdownMenu = false },
             ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.history_page_select)) },
+                    onClick = {
+                        showDropdownMenu = false
+                        onEnterSelectionMode(conversation)
+                    },
+                    leadingIcon = {
+                        Icon(HugeIcons.CheckList, null)
+                    }
+                )
                 DropdownMenuItem(
                     text = {
                         Text(

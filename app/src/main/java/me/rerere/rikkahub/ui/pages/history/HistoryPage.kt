@@ -2,8 +2,10 @@ package me.rerere.rikkahub.ui.pages.history
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +69,7 @@ import kotlin.uuid.Uuid
 fun HistoryPage(vm: HistoryVM = koinViewModel()) {
     val navController = LocalNavController.current
     var showDeleteAllDialog by remember { mutableStateOf(false) }
+    var keepPinnedWhenDeleteAll by remember { mutableStateOf(true) }
     var showDeleteSelectedDialog by remember { mutableStateOf(false) }
     // null 表示不在多选状态
     var selectedIds by remember { mutableStateOf<Set<Uuid>?>(null) }
@@ -138,9 +141,23 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
         bottomBar = {
             val selected = selectedIds
             if (selected != null) {
+                val allSelected = conversations.isNotEmpty() && conversations.all { it.id in selected }
+                val unpinnedIds = remember(conversations) {
+                    conversations.filter { !it.isPinned }.mapTo(HashSet()) { it.id }
+                }
                 HistorySelectionBar(
                     selectedCount = selected.size,
+                    allSelected = allSelected,
+                    hasUnpinned = unpinnedIds.isNotEmpty(),
                     onExit = { selectedIds = null },
+                    onSelectUnpinned = { selectedIds = unpinnedIds },
+                    onToggleSelectAll = {
+                        selectedIds = if (allSelected) {
+                            emptySet()
+                        } else {
+                            conversations.mapTo(HashSet()) { it.id }
+                        }
+                    },
                     onDelete = { showDeleteSelectedDialog = true },
                 )
             }
@@ -197,11 +214,30 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
         AlertDialog(
             onDismissRequest = { showDeleteAllDialog = false },
             title = { Text(stringResource(R.string.history_page_delete_all_conversations)) },
-            text = { Text(stringResource(R.string.history_page_delete_all_confirmation)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.history_page_delete_all_confirmation))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { keepPinnedWhenDeleteAll = !keepPinnedWhenDeleteAll }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Checkbox(
+                            checked = keepPinnedWhenDeleteAll,
+                            onCheckedChange = { keepPinnedWhenDeleteAll = it },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.history_page_keep_pinned))
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.deleteAllConversations()
+                        vm.deleteAllConversations(keepPinned = keepPinnedWhenDeleteAll)
                         showDeleteAllDialog = false
                     }
                 ) {
@@ -223,7 +259,11 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
 @Composable
 private fun HistorySelectionBar(
     selectedCount: Int,
+    allSelected: Boolean,
+    hasUnpinned: Boolean,
     onExit: () -> Unit,
+    onSelectUnpinned: () -> Unit,
+    onToggleSelectAll: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Surface(
@@ -246,6 +286,21 @@ private fun HistorySelectionBar(
                 IconButton(onClick = onExit) {
                     Icon(HugeIcons.Cancel01, contentDescription = exitLabel)
                 }
+            }
+            TextButton(
+                onClick = onSelectUnpinned,
+                enabled = hasUnpinned,
+            ) {
+                Text(stringResource(R.string.history_page_select_unpinned))
+            }
+            TextButton(onClick = onToggleSelectAll) {
+                Text(
+                    if (allSelected) {
+                        stringResource(R.string.chat_page_deselect_all)
+                    } else {
+                        stringResource(R.string.chat_page_select_all)
+                    }
+                )
             }
             Spacer(Modifier.weight(1f))
             Button(

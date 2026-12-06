@@ -362,6 +362,8 @@
   <string name="history_page_cancel">Cancel</string>
   <string name="history_page_delete">Delete</string>
   <string name="history_page_delete_all">Delete All</string>
+  <string name="history_page_select_unpinned">Unpinned</string>
+  <string name="history_page_keep_pinned">Keep pinned conversations</string>
   <string name="history_page_delete_all_confirmation">Are you sure you want to delete all conversations? This action cannot be undone.</string>
   <string name="history_page_delete_all_conversations">Delete All Conversations</string>
   <string name="history_page_new_conversation">New Conversation</string>
