@@ -446,6 +446,13 @@ class ChatVM(
         }
     }
 
+    fun setConversationsPinned(conversations: Collection<Conversation>, pinned: Boolean): Job =
+        viewModelScope.launch {
+            conversations.filter { it.isPinned != pinned }.forEach {
+                chatService.toggleConversationPinned(it.id)
+            }
+        }
+
     fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
         viewModelScope.launch {
             chatService.moveConversationToAssistant(conversation.id, targetAssistantId)
@@ -454,6 +461,16 @@ class ChatVM(
             }
         }
     }
+
+    fun moveConversationsToAssistant(conversations: Collection<Conversation>, targetAssistantId: Uuid): Job =
+        viewModelScope.launch {
+            conversations.forEach { conversation ->
+                chatService.moveConversationToAssistant(conversation.id, targetAssistantId)
+            }
+            if (conversations.any { it.id == _conversationId }) {
+                settingsStore.selectAssistant(targetAssistantId)
+            }
+        }
 
     fun translateMessage(message: UIMessage, targetLanguage: Locale) {
         chatService.translateMessage(_conversationId, message, targetLanguage)
@@ -464,6 +481,13 @@ class ChatVM(
             chatService.generateTitle(conversation.id, force)
         }
     }
+
+    fun generateTitles(conversationIds: Collection<Uuid>, force: Boolean = true): Job =
+        viewModelScope.launch {
+            conversationIds.forEach {
+                chatService.generateTitle(it, force)
+            }
+        }
 
     fun clearTranslationField(messageId: Uuid) {
         viewModelScope.launch {

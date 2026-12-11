@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
@@ -178,6 +179,13 @@ class ChatDrawerVM(
             chatService.moveConversationToFolder(conversationId, folderId)
         }
     }
+
+    fun moveConversationsToFolder(conversationIds: Collection<Uuid>, folderId: Uuid?): Job =
+        viewModelScope.launch {
+            conversationIds.forEach {
+                chatService.moveConversationToFolder(it, folderId)
+            }
+        }
 
     private fun Conversation.sortDate(sortOrder: ConversationSortOrder): LocalDate {
         val instant = when (sortOrder) {

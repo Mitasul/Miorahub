@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,12 +69,16 @@ import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderAdd
+import me.rerere.hugeicons.stroke.Forward02
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.ImageToVideo
 import me.rerere.hugeicons.stroke.InLove
 import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.PencilEdit01
+import me.rerere.hugeicons.stroke.Pin
+import me.rerere.hugeicons.stroke.PinOff
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Sorting01
@@ -101,6 +107,7 @@ import me.rerere.rikkahub.ui.hooks.EditStateContent
 import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.modifier.onClick
+import me.rerere.rikkahub.utils.mirrorForRtl
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
@@ -160,12 +167,12 @@ fun ChatDrawerContent(
 
     // 移动对话状态
     var showMoveToAssistantSheet by remember { mutableStateOf(false) }
-    var conversationToMove by remember { mutableStateOf<Conversation?>(null) }
+    var conversationsToMove by remember { mutableStateOf<List<Conversation>>(emptyList()) }
     val bottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
 
     // 文件夹相关状态
     var showMoveToFolderSheet by remember { mutableStateOf(false) }
-    var conversationToMoveFolder by remember { mutableStateOf<Conversation?>(null) }
+    var conversationsToMoveFolder by remember { mutableStateOf<List<Conversation>>(emptyList()) }
     val folderSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var folderToRename by remember { mutableStateOf<Folder?>(null) }
@@ -380,29 +387,6 @@ fun ChatDrawerContent(
                 onClick = {
                     navigateToChatPage(navController, it.id)
                 },
-                onRegenerateTitle = {
-                    vm.generateTitle(it, true)
-                },
-                onDelete = {
-                    scope.launch {
-                        vm.deleteConversation(it).join()
-                        conversations.refresh()
-                        if (it.id == current.id) {
-                            navigateToChatPage(navController)
-                        }
-                    }
-                },
-                onPin = {
-                    vm.updatePinnedStatus(it)
-                },
-                onMoveToAssistant = {
-                    conversationToMove = it
-                    showMoveToAssistantSheet = true
-                },
-                onMoveToFolder = {
-                    conversationToMoveFolder = it
-                    showMoveToFolderSheet = true
-                }
             )
 
             if (memoryDreaming) {
@@ -412,6 +396,11 @@ fun ChatDrawerContent(
             }
 
             if (selectionMode) {
+                val selectedConversations = remember(loadedConversations, activeSelectedIds) {
+                    loadedConversations.filter { it.id in activeSelectedIds }
+                }
+                val hasSelection = selectedConversations.isNotEmpty()
+                val allPinned = hasSelection && selectedConversations.all { it.isPinned }
                 val unpinnedIds = remember(loadedConversations) {
                     loadedConversations.filter { !it.isPinned }.mapTo(HashSet()) { it.id }
                 }
@@ -424,11 +413,10 @@ fun ChatDrawerContent(
                 ) {
                     Column(
                         modifier = Modifier.padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
@@ -444,11 +432,23 @@ fun ChatDrawerContent(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.history_page_selected_count, activeSelectedIds.size),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             TextButton(
                                 onClick = { selectedIds = unpinnedIds },
                                 enabled = unpinnedIds.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             ) {
-                                Text(stringResource(R.string.history_page_select_unpinned))
+                                Text(
+                                    text = stringResource(R.string.history_page_select_unpinned),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
                             }
                             TextButton(
                                 onClick = {
@@ -459,19 +459,79 @@ fun ChatDrawerContent(
                                     }
                                 },
                                 enabled = loadedConversations.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             ) {
                                 Text(
-                                    if (allSelected) {
+                                    text = if (allSelected) {
                                         stringResource(R.string.chat_page_deselect_all)
                                     } else {
                                         stringResource(R.string.chat_page_select_all)
-                                    }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SelectionActionButton(
+                                icon = if (allPinned) HugeIcons.PinOff else HugeIcons.Pin,
+                                label = stringResource(
+                                    if (allPinned) R.string.history_page_unpin else R.string.history_page_pin
+                                ),
+                                enabled = hasSelection,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val targets = selectedConversations
+                                    val targetPinned = !allPinned
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                    vm.setConversationsPinned(targets, targetPinned)
+                                },
+                            )
+                            SelectionActionButton(
+                                icon = HugeIcons.Refresh01,
+                                label = stringResource(R.string.chat_page_regenerate_title),
+                                enabled = hasSelection,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val targetIds = selectedConversations.map { it.id }
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                    vm.generateTitles(targetIds, force = true)
+                                },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SelectionActionButton(
+                                icon = HugeIcons.Folder01,
+                                label = stringResource(R.string.chat_page_move_to_folder),
+                                enabled = hasSelection,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    conversationsToMoveFolder = selectedConversations
+                                    showMoveToFolderSheet = true
+                                },
+                            )
+                            SelectionActionButton(
+                                icon = HugeIcons.Forward02,
+                                label = stringResource(R.string.chat_page_move_to_assistant),
+                                enabled = hasSelection,
+                                iconModifier = Modifier.mirrorForRtl(),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    conversationsToMove = selectedConversations
+                                    showMoveToAssistantSheet = true
+                                },
+                            )
+                        }
                         Button(
                             onClick = { showBatchDeleteDialog = true },
-                            enabled = activeSelectedIds.isNotEmpty(),
+                            enabled = hasSelection,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
                                 contentColor = MaterialTheme.colorScheme.onError,
@@ -674,13 +734,19 @@ fun ChatDrawerContent(
 
     // 移动到文件夹 Bottom Sheet
     if (showMoveToFolderSheet) {
+        val hasSharedFolder = conversationsToMoveFolder.isNotEmpty() &&
+            conversationsToMoveFolder.map { it.folderId }.distinct().size == 1
+        val sharedFolderId = if (hasSharedFolder) conversationsToMoveFolder.first().folderId else null
         val doMove: (Uuid?) -> Unit = { folderId ->
-            conversationToMoveFolder?.let { conversation ->
-                drawerVm.moveConversationToFolder(conversation.id, folderId)
+            val ids = conversationsToMoveFolder.map { it.id }
+            if (ids.isNotEmpty()) {
+                selectionMode = false
+                selectedIds = emptySet()
                 scope.launch {
+                    drawerVm.moveConversationsToFolder(ids, folderId).join()
                     folderSheetState.hide()
                     showMoveToFolderSheet = false
-                    conversationToMoveFolder = null
+                    conversationsToMoveFolder = emptyList()
                     conversations.refresh()
                 }
             }
@@ -688,7 +754,7 @@ fun ChatDrawerContent(
         ModalBottomSheet(
             onDismissRequest = {
                 showMoveToFolderSheet = false
-                conversationToMoveFolder = null
+                conversationsToMoveFolder = emptyList()
             },
             sheetState = folderSheetState
         ) {
@@ -710,7 +776,7 @@ fun ChatDrawerContent(
                     onClick = { doMove(null) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
-                    color = if (conversationToMoveFolder?.folderId == null) {
+                    color = if (hasSharedFolder && sharedFolderId == null) {
                         MaterialTheme.colorScheme.surfaceVariant
                     } else {
                         MaterialTheme.colorScheme.surface
@@ -735,7 +801,7 @@ fun ChatDrawerContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(folders) { folder ->
-                        val isCurrent = folder.id == conversationToMoveFolder?.folderId
+                        val isCurrent = hasSharedFolder && folder.id == sharedFolderId
                         Surface(
                             onClick = { doMove(folder.id) },
                             modifier = Modifier.fillMaxWidth(),
@@ -863,7 +929,7 @@ fun ChatDrawerContent(
         ModalBottomSheet(
             onDismissRequest = {
                 showMoveToAssistantSheet = false
-                conversationToMove = null
+                conversationsToMove = emptyList()
             },
             sheetState = bottomSheetState
         ) {
@@ -886,14 +952,19 @@ fun ChatDrawerContent(
                     items(settings.assistants) { assistant ->
                         AssistantItem(
                             assistant = assistant,
-                            isCurrentAssistant = assistant.id == conversationToMove?.assistantId,
+                            isCurrentAssistant = conversationsToMove.isNotEmpty() &&
+                                conversationsToMove.all { it.assistantId == assistant.id },
                             onClick = {
-                                conversationToMove?.let { conversation ->
-                                    vm.moveConversationToAssistant(conversation, assistant.id)
+                                val targets = conversationsToMove
+                                if (targets.isNotEmpty()) {
+                                    selectionMode = false
+                                    selectedIds = emptySet()
                                     scope.launch {
+                                        vm.moveConversationsToAssistant(targets, assistant.id).join()
                                         bottomSheetState.hide()
                                         showMoveToAssistantSheet = false
-                                        conversationToMove = null
+                                        conversationsToMove = emptyList()
+                                        conversations.refresh()
                                     }
                                 }
                             }
@@ -901,6 +972,55 @@ fun ChatDrawerContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconModifier: Modifier = Modifier,
+) {
+    val contentColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = contentColor,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(16.dp)
+                    .then(iconModifier),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
