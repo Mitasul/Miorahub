@@ -10,18 +10,26 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.rerere.common.http.await
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.datastore.Settings
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 
-private const val API_URL = "https://updates.rikka-ai.com/"
+private const val GITHUB_LATEST_RELEASE_API_URL =
+    "https://api.github.com/repos/Mitasul/Miorahub/releases/latest"
 
 class UpdateChecker(
     private val client: OkHttpClient,
@@ -35,6 +43,20 @@ class UpdateChecker(
         initialValue = UiState.Loading,
     )
 
+    /**
+     * 要展示给用户的更新状态：Play 版、设置还没加载完、用户暂时关闭了更新提醒时都不检查，保持 Loading。
+     */
+    fun visibleUpdateState(settings: Flow<Settings>): Flow<UiState<UpdateInfo>> = settings
+        .map { settings ->
+            !BuildConfig.IS_PLAY_STORE &&
+                !settings.init &&
+                settings.displaySetting.updateCheckDisabledUntilEpochMillis <= System.currentTimeMillis()
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { enabled ->
+            if (enabled) updateState else flowOf(UiState.Loading)
+        }
+
     private fun checkUpdate(): Flow<UiState<UpdateInfo>> = flow {
         emit(UiState.Loading)
         emit(
@@ -42,18 +64,58 @@ class UpdateChecker(
                 data = try {
                     val response = client.newCall(
                         Request.Builder()
-                            .url(API_URL)
+                            .url(GITHUB_LATEST_RELEASE_API_URL)
                             .get()
+                            .addHeader("Accept", "application/vnd.github+json")
                             .addHeader(
                                 "User-Agent",
-                                "RikkaHub ${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}"
+                                "Miorahub ${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}"
                             )
                             .build()
                     ).await()
-                    if (response.isSuccessful) {
-                        json.decodeFromString<UpdateInfo>(response.body.string())
-                    } else {
-                        throw Exception("Failed to fetch update info")
+                    response.use { resp ->
+                        if (resp.code == 404) {
+                            // 仓库尚未发布正式版 Release 时静默视为无需更新
+                            return@use UpdateInfo(
+                                version = BuildConfig.VERSION_NAME,
+                                publishedAt = "",
+                                changelog = "",
+                                downloads = emptyList(),
+                            )
+                        }
+                        if (!resp.isSuccessful) {
+                            throw Exception("Failed to fetch update info (HTTP ${resp.code})")
+                        }
+                        val release = json.decodeFromString<GitHubReleaseResponse>(resp.body.string())
+                        val version = release.tagName.trim().removePrefix("v").removePrefix("V")
+                        val apkDownloads = release.assets
+                            .filter {
+                                it.name.endsWith(".apk", ignoreCase = true) &&
+                                    it.browserDownloadUrl.isNotBlank()
+                            }
+                            .map { asset ->
+                                UpdateDownload(
+                                    name = asset.name,
+                                    url = asset.browserDownloadUrl,
+                                    size = formatFileSize(asset.size),
+                                )
+                            }
+                        if (version.isBlank() || apkDownloads.isEmpty()) {
+                            // 正式版尚未上传 APK 资产时不弹出空的更新卡片
+                            UpdateInfo(
+                                version = BuildConfig.VERSION_NAME,
+                                publishedAt = "",
+                                changelog = "",
+                                downloads = emptyList(),
+                            )
+                        } else {
+                            UpdateInfo(
+                                version = version,
+                                publishedAt = release.publishedAt,
+                                changelog = release.body?.trim().orEmpty().ifBlank { "Miorahub v$version" },
+                                downloads = apkDownloads,
+                            )
+                        }
                     }
                 } catch (e: Exception) {
                     throw Exception("Failed to fetch update info", e)
@@ -63,6 +125,16 @@ class UpdateChecker(
     }.catch {
         emit(UiState.Error(it))
     }.flowOn(Dispatchers.IO)
+
+    private fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1.0) {
+            String.format(Locale.US, "%.1f MB", mb)
+        } else {
+            String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        }
+    }
 
     fun downloadUpdate(context: Context, download: UpdateDownload) {
         runCatching {
@@ -87,6 +159,24 @@ class UpdateChecker(
         }
     }
 }
+
+@Serializable
+private data class GitHubReleaseResponse(
+    @SerialName("tag_name")
+    val tagName: String = "",
+    @SerialName("published_at")
+    val publishedAt: String = "",
+    val body: String? = null,
+    val assets: List<GitHubReleaseAsset> = emptyList(),
+)
+
+@Serializable
+private data class GitHubReleaseAsset(
+    val name: String = "",
+    val size: Long = 0L,
+    @SerialName("browser_download_url")
+    val browserDownloadUrl: String = "",
+)
 
 @Serializable
 data class UpdateDownload(
