@@ -376,6 +376,7 @@ private fun ChatPageContent(
         modifier = Modifier.fillMaxSize()
     ) {
         AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
+        val defaultProjectName = stringResource(R.string.chat_page_local_project)
         Scaffold(
             topBar = {
                 TopBar(
@@ -385,8 +386,18 @@ private fun ChatPageContent(
                         val selected = assistant.workspaceId
                         when {
                             !working -> scope.launch { vm.setWorkMode(null) }
-                            workspaces.any { it.id == selected?.toString() } -> scope.launch { vm.setWorkMode(selected) }
-                            else -> choosingProject = true
+                            selected != null && workspaces.any { it.id == selected.toString() } -> {
+                                scope.launch { vm.setWorkMode(selected) }
+                            }
+                            workspaces.isNotEmpty() -> {
+                                scope.launch { vm.setWorkMode(Uuid.parse(workspaces.first().id)) }
+                            }
+                            else -> {
+                                scope.launch {
+                                    val created = workspaceRepository.createLocalProject(defaultProjectName)
+                                    vm.setWorkMode(Uuid.parse(created.id))
+                                }
+                            }
                         }
                     },
                     conversation = conversation,
@@ -428,9 +439,9 @@ private fun ChatPageContent(
                     )
                 }
                 ChatInput(
-                    workspaceBar = {
+                    workspaceChip = {
                         if (workTarget != null) {
-                            WorkspaceBar(
+                            WorkspaceInlineChip(
                                 conversation = conversation,
                                 workspace = project,
                                 repository = workspaceRepository,

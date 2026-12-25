@@ -5,9 +5,11 @@ import kotlinx.coroutines.CancellationException
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.relativeProjectFolder
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.utils.isPhoneFilesSupported
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceShellStatus
@@ -34,22 +36,38 @@ class WorkspaceReminderTransformer(
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        val workspaceId = ctx.assistant.workspaceId?.toString() ?: return messages
-        val workspace = workspaceRepository.getById(workspaceId) ?: return messages
-        if (workspace.shellStatus == WorkspaceShellStatus.FILES_MISSING.name) return messages
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            if (workspace.isSsh()) return messages
-            return messages.withPrompt(buildLocalProjectPrompt(workspace, ctx.workspaceCwd))
+        val phoneFilesGuidance = if (isPhoneFilesSupported && LocalToolOption.PhoneFiles in ctx.assistant.localTools) {
+            buildPhoneStoragePrompt()
+        } else {
+            ""
         }
-        val layout = workspaceRepository.layout(workspaceId) ?: return messages
+        val workspaceId = ctx.assistant.workspaceId?.toString()
+        val workspace = workspaceId?.let { workspaceRepository.getById(it) }
+        if (workspace == null || workspace.shellStatus == WorkspaceShellStatus.FILES_MISSING.name) {
+            return if (phoneFilesGuidance.isNotEmpty()) messages.withPrompt(phoneFilesGuidance) else messages
+        }
+        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
+            if (workspace.isSsh()) {
+                return if (phoneFilesGuidance.isNotEmpty()) messages.withPrompt(phoneFilesGuidance) else messages
+            }
+            val combined = listOf(buildLocalProjectPrompt(workspace, ctx.workspaceCwd), phoneFilesGuidance)
+                .filter { it.isNotEmpty() }
+                .joinToString("\n\n")
+            return messages.withPrompt(combined)
+        }
+        val layout = workspaceRepository.layout(workspaceId)
+            ?: return if (phoneFilesGuidance.isNotEmpty()) messages.withPrompt(phoneFilesGuidance) else messages
 
-        val prompt = if (workspace.isSsh()) {
+        val workspacePrompt = if (workspace.isSsh()) {
             val environment = remoteEnvironments.get(workspaceId, workspace.sshConfig) {
                 // shell 探测需要连接, 失败时不再读发行版, 以免再等一次超时
                 RemoteEnvironment(shell = workspaceRepository.shell(workspaceId), distro = readDistroName(workspaceId))
             }.getOrElse { e ->
                 Log.w("WorkspaceReminder", "Workspace unreachable: $workspaceId", e)
-                return messages.withPrompt(buildUnreachablePrompt(workspace, layout, e))
+                val fallback = listOf(buildUnreachablePrompt(workspace, layout, e), phoneFilesGuidance)
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+                return messages.withPrompt(fallback)
             }
             buildSshWorkspacePrompt(workspace, layout, environment.shell, environment.distro, ctx.workspaceCwd)
         } else {
@@ -60,7 +78,25 @@ class WorkspaceReminderTransformer(
                 cwd = ctx.workspaceCwd,
             ) + buildAgentsPrompt(workspaceId, ctx.workspaceCwd)
         }
-        return messages.withPrompt(prompt)
+        val fullPrompt = if (phoneFilesGuidance.isNotEmpty()) {
+            "$workspacePrompt\n\n$phoneFilesGuidance"
+        } else {
+            workspacePrompt
+        }
+        return messages.withPrompt(fullPrompt)
+    }
+
+    private fun buildPhoneStoragePrompt(): String = buildString {
+        appendLine("<phone_storage>")
+        appendLine("The user has enabled direct Phone Shared Storage access (`/sdcard` / `/storage/emulated/0`).")
+        appendLine("- Use `phone_*` tools (NOT `workspace_*` tools) whenever the user asks to inspect, organize, search, or clean files on the phone:")
+        appendLine("  - `phone_scan_storage`: run FIRST for storage overview (`mode='overview'`), junk/APK/temp/empty-folder cleanup (`mode='junk'`), large files (`mode='large_files'`), or exact SHA-256 duplicates (`mode='duplicates'`).")
+        appendLine("  - `phone_list_files` / `phone_search_files` / `phone_read_file`: browse folders, find files by keyword/extension, or read text files.")
+        appendLine("  - `phone_mkdir` / `phone_move_files`: create organized subfolders and batch-move files (requires user confirmation).")
+        appendLine("  - `phone_delete_files`: safely moves junk or unwanted files into the Miorahub Recycle Bin (`/sdcard/.MiorahubTrash`) after user confirmation. Protected system/album root folders (`DCIM`, `Pictures`, `Download`, `Documents`, `Android`) cannot be wiped as a whole.")
+        appendLine("  - `phone_list_trash` / `phone_restore_trash` / `phone_empty_trash`: inspect, restore, or permanently empty the Recycle Bin.")
+        appendLine("- Before calling `phone_delete_files` or `phone_move_files`, explain clearly what will be cleaned or organized; never touch files unrelated to the user's request.")
+        append("</phone_storage>")
     }
 
     // 追加到第一条 system 消息; 若不存在则插入一条

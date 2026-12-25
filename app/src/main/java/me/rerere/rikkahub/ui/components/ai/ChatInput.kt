@@ -148,7 +148,7 @@ fun ChatInput(
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
-    workspaceBar: @Composable () -> Unit = {},
+    workspaceChip: @Composable () -> Unit = {},
 ) {
     val toaster = LocalToaster.current
     val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -234,7 +234,6 @@ fun ChatInput(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            workspaceBar()
             MessageQueuePanel(
                 state = messageQueue,
                 onRemove = onRemoveQueuedMessage,
@@ -317,6 +316,8 @@ fun ChatInput(
                                         onlyIcon = true,
                                     )
                                 }
+
+                                workspaceChip()
                             }
 
                             if (runningBackgroundTasks > 0 || hasBackgroundTasks) {

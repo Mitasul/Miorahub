@@ -19,10 +19,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -34,10 +38,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,18 +58,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Alert01
 import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Camera01
+import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Files02
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Package
 import me.rerere.hugeicons.stroke.Package01
 import me.rerere.hugeicons.stroke.PaintBoard
+import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Tap01
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.hugeicons.stroke.Voice
@@ -70,6 +81,9 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.ai.tools.local.PhoneFilesEngine
+import me.rerere.rikkahub.data.ai.tools.local.PhoneTrashEntry
+import me.rerere.rikkahub.data.ai.tools.local.formatPhoneFileSize
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
@@ -84,15 +98,22 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.utils.formatNumber
+import me.rerere.rikkahub.utils.hasAllFilesAccessPermission
+import me.rerere.rikkahub.utils.isPhoneFilesSupported
 import me.rerere.rikkahub.utils.openAccessibilitySettings
+import me.rerere.rikkahub.utils.openAllFilesAccessSettings
 import me.rerere.ui.toast.ToastType
 import org.koin.compose.koinInject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.uuid.Uuid
 
 // 顺序决定切换方向：往后是进入下一级，往前是返回
 private enum class FilesPickerPage {
     MAIN,
     MCP,
+    PHONE_TRASH,
     EXTENSIONS,
     SEARCH,
     SEARCH_PROVIDER,
@@ -160,6 +181,10 @@ internal fun FilesPicker(
                 onBack = { page = FilesPickerPage.MAIN },
             )
 
+            FilesPickerPage.PHONE_TRASH -> PhoneTrashPickerPage(
+                onBack = { page = FilesPickerPage.MAIN },
+            )
+
             FilesPickerPage.EXTENSIONS -> ExtensionPickerPage(
                 assistant = assistant,
                 conversation = conversation,
@@ -217,10 +242,11 @@ internal fun FilesPicker(
 
                 // 分段列表：各项按显示条件依次占位，首尾项才有大圆角
                 val showMcp = conversation.config?.workMode == true && settings.mcpServers.isNotEmpty()
+                val showPhoneFiles = conversation.config?.workMode == true && isPhoneFilesSupported
                 val showPhoneUse = conversation.config?.workMode == true && PhoneUseManager.isSupported
                 // 限制了上下文消息数就是滚动上下文，旧消息会自动移出，不需要压缩
                 val showCompress = assistant.contextMessageLimit <= 0
-                val itemCount = 2 + listOf(showMcp, showPhoneUse, showCompress).count { it }
+                val itemCount = 2 + listOf(showMcp, showPhoneFiles, showPhoneUse, showCompress).count { it }
                 var itemIndex = 0
                 Column(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
@@ -240,6 +266,15 @@ internal fun FilesPicker(
                             mcpManager = mcpManager,
                             shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
                             onClick = { page = FilesPickerPage.MCP },
+                        )
+                    }
+
+                    if (showPhoneFiles) {
+                        PhoneFilesPickerListItem(
+                            assistant = assistant,
+                            shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
+                            onUpdateAssistant = onUpdateAssistant,
+                            onOpenTrash = { page = FilesPickerPage.PHONE_TRASH },
                         )
                     }
 
@@ -469,6 +504,294 @@ private fun AttachmentTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private val uiPhoneFilesEngine by lazy { PhoneFilesEngine() }
+
+// 工作模式加号 sheet 里的「允许访问全部手机文件」快捷开关与回收站入口
+@Composable
+private fun PhoneFilesPickerListItem(
+    assistant: Assistant,
+    shapes: ListItemShapes,
+    onUpdateAssistant: (Assistant) -> Unit,
+    onOpenTrash: () -> Unit,
+) {
+    val context = LocalContext.current
+    val toaster = LocalToaster.current
+    var hasPermission by remember { mutableStateOf(hasAllFilesAccessPermission()) }
+    var trashCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(hasPermission) {
+        trashCount = if (hasPermission) uiPhoneFilesEngine.listTrash().size else 0
+    }
+    LifecycleResumeEffect(Unit) {
+        hasPermission = hasAllFilesAccessPermission()
+        onPauseOrDispose {}
+    }
+
+    val enabled = LocalToolOption.PhoneFiles in assistant.localTools
+    val permissionRequiredText = stringResource(R.string.phone_files_access_permission_required)
+
+    fun requestAllFilesPermission() {
+        toaster.show(message = permissionRequiredText, type = ToastType.Warning)
+        context.openAllFilesAccessSettings()
+    }
+
+    fun setPhoneFilesEnabled(wantEnabled: Boolean) {
+        if (wantEnabled) {
+            if (!hasAllFilesAccessPermission()) {
+                requestAllFilesPermission()
+            }
+            onUpdateAssistant(assistant.copy(localTools = assistant.localTools + LocalToolOption.PhoneFiles))
+        } else {
+            onUpdateAssistant(assistant.copy(localTools = assistant.localTools - LocalToolOption.PhoneFiles))
+        }
+    }
+
+    val missingPermission = enabled && !hasPermission
+    val supportingText = if (missingPermission) {
+        permissionRequiredText
+    } else {
+        stringResource(R.string.phone_files_access_desc)
+    }
+
+    SegmentedListItem(
+        onClick = {
+            if (missingPermission) {
+                requestAllFilesPermission()
+            } else {
+                setPhoneFilesEnabled(!enabled)
+            }
+        },
+        shapes = shapes,
+        leadingContent = {
+            Icon(
+                imageVector = if (missingPermission) HugeIcons.Alert01 else HugeIcons.SmartPhone01,
+                contentDescription = null,
+                tint = if (missingPermission) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        },
+        supportingContent = {
+            Text(
+                text = supportingText,
+                color = if (missingPermission) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (hasPermission && (enabled || trashCount > 0)) {
+                    IconButton(onClick = onOpenTrash) {
+                        BadgedBox(
+                            badge = {
+                                if (trashCount > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ) {
+                                        Text(trashCount.toString())
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.Delete01,
+                                contentDescription = stringResource(R.string.phone_files_trash_title),
+                            )
+                        }
+                    }
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = ::setPhoneFilesEnabled,
+                )
+            }
+        },
+    ) {
+        Text(stringResource(R.string.phone_files_access_title))
+    }
+}
+
+// 手机文件回收站管理子页面（嵌在加号 sheet 内，支持一键还原或永久清空）
+@Composable
+private fun PhoneTrashPickerPage(
+    onBack: () -> Unit,
+) {
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    var entries by remember { mutableStateOf<List<PhoneTrashEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var showEmptyConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        entries = uiPhoneFilesEngine.listTrash()
+        loading = false
+    }
+
+    val restoredFormat = stringResource(R.string.phone_files_trash_restored_toast)
+    val clearedFormat = stringResource(R.string.phone_files_trash_cleared_toast)
+    val errorTitle = stringResource(R.string.error_title_operation)
+    val totalBytes = remember(entries) { entries.sumOf { it.sizeBytes } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.75f)
+            .padding(horizontal = 16.dp),
+    ) {
+        SheetHeader(
+            title = stringResource(R.string.phone_files_trash_title),
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(HugeIcons.ArrowLeft01, contentDescription = stringResource(R.string.back))
+                }
+            },
+            actions = {
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = { showEmptyConfirm = true }) {
+                        Text(
+                            text = "${stringResource(R.string.phone_files_trash_clear_all)} (${formatPhoneFileSize(totalBytes)})",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+        )
+
+        if (!loading && entries.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.phone_files_trash_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            ) {
+                itemsIndexed(entries, key = { _, item -> item.id }) { index, item ->
+                    SegmentedListItem(
+                        onClick = {},
+                        shapes = ListItemDefaults.segmentedShapes(index = index, count = entries.size),
+                        supportingContent = {
+                            Text(
+                                text = "/sdcard/${item.originalPath} · ${formatPhoneFileSize(item.sizeBytes)} · ${dateFmt.format(Date(item.deletedAt))}",
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        trailingContent = {
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching {
+                                            val restored = uiPhoneFilesEngine.restoreFromTrash(listOf(item.id))
+                                            entries = uiPhoneFilesEngine.listTrash()
+                                            restored.firstOrNull()?.let { r ->
+                                                toaster.show(
+                                                    String.format(restoredFormat, "/sdcard/${r.originalPath}"),
+                                                    type = ToastType.Success,
+                                                )
+                                            }
+                                        }.onFailure { e ->
+                                            toaster.show(e.message ?: errorTitle, type = ToastType.Error)
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = HugeIcons.ArrowTurnBackward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.phone_files_trash_restore),
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = item.originalPath.substringAfterLast('/'),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEmptyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyConfirm = false },
+            title = { Text(stringResource(R.string.phone_files_trash_clear_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.phone_files_trash_clear_confirm_desc,
+                        entries.size,
+                        formatPhoneFileSize(totalBytes),
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyConfirm = false
+                        scope.launch {
+                            runCatching {
+                                val (_, freed) = uiPhoneFilesEngine.emptyTrash(emptyAll = true)
+                                entries = uiPhoneFilesEngine.listTrash()
+                                toaster.show(
+                                    String.format(clearedFormat, formatPhoneFileSize(freed)),
+                                    type = ToastType.Success,
+                                )
+                            }.onFailure { e ->
+                                toaster.show(e.message ?: errorTitle, type = ToastType.Error)
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.phone_files_trash_clear_all),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyConfirm = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 }
 

@@ -27,6 +27,7 @@ Miorahub is a native Android AI client built with Kotlin and Jetpack Compose, co
   - **Local Linux**: PRoot-based Linux container environment on device;
   - **Remote SSH**: Connect to remote Linux / VPS hosts for file and shell operations.
 - **Tool Approval Controls**: Configure per-tool auto-approval or enable workspace-wide auto-execution (YOLO mode).
+- **Phone Storage &amp; Recycle Bin**: Direct phone storage organization and junk/large/duplicate file scanning in Work Mode without Linux; mutations require confirmation with file size previews, protect system/album root directories, and move deleted items to a restorable Recycle Bin.
 - **Phone Use**: Accessibility-based screen reading and cross-app interaction in Work Mode, with built-in isolation for banking and payment apps.
 - **Extensions & Rendering**: MCP (Model Context Protocol), Skills, web search integration (Exa, Tavily, Brave, LinkUp, Perplexity, Zhipu, etc.), image & video generation, and Markdown, syntax highlighting, LaTeX, and Mermaid rendering.
 - **Backup & Migration**: Local backup export/import with support for migrating from RikkaHub backups.

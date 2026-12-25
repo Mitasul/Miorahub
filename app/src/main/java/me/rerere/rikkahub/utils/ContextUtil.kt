@@ -3,6 +3,7 @@ package me.rerere.rikkahub.utils
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
@@ -23,6 +24,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import me.rerere.rikkahub.BuildConfig
 
 import java.io.File
 import java.io.FileOutputStream
@@ -98,6 +100,34 @@ fun Context.openAccessibilitySettings() {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure {
         Log.e(TAG, "openAccessibilitySettings failed", it)
+    }
+}
+
+val isPhoneFilesSupported: Boolean
+    get() = !BuildConfig.IS_PLAY_STORE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+fun hasAllFilesAccessPermission(): Boolean =
+    !BuildConfig.IS_PLAY_STORE &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        Environment.isExternalStorageManager()
+
+fun Context.openAllFilesAccessSettings() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    val appIntent = Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.fromParts("package", packageName, null),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        startActivity(appIntent)
+    } catch (_: ActivityNotFoundException) {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            Log.e(TAG, "openAllFilesAccessSettings failed", it)
+        }
     }
 }
 

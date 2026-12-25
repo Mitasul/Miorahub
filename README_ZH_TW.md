@@ -27,6 +27,7 @@ Miorahub 是一款基於 Kotlin 與 Jetpack Compose 開發的原生 Android AI �
   - **本機 Linux**：基於 PRoot 的本機 Linux 容器環境，支援完整命令列工具鏈；
   - **遠端 SSH**：連線遠端 Linux / VPS 伺服器執行檔案與終端機操作。
 - **工具權限控制**：工作區支援依單一工具設定自動放行，亦支援開啟全域免審批（YOLO）模式。
+- **手機檔案整理與回收筒**：工作模式下支援免安裝 Linux 直接存取手機儲存空間，內建空間概覽、殘留安裝檔與暫存檔掃描、大型檔案與 SHA-256 重複檔案查重；移動與清理操作強制確認並顯示體積，刪除預設移入回收筒且保護系統與相簿核心根目錄。
 - **Phone Use**：工作模式下可透過 Android 無障礙服務讀取螢幕並輔助操作其他應用程式（支付與銀行類應用預設隔離）。
 - **擴充與渲染**：支援 MCP（Model Context Protocol）、Skills、多搜尋引擎接入（Exa、Tavily、Brave、LinkUp、Perplexity、智譜等）、影像與影片生成，以及 Markdown、程式碼高亮、LaTeX 與 Mermaid 渲染。
 - **備份與遷移**：支援完整本機資料備份與還原，相容 RikkaHub 備份檔遷入。

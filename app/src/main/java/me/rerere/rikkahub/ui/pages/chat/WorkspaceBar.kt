@@ -1,25 +1,23 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,11 +29,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,12 +40,13 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDataTransferVertical
 import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.FileEdit
-import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.Folder01
-import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
@@ -63,10 +60,10 @@ import me.rerere.rikkahub.ui.components.ai.WorkspaceCwdPickerSheet
 import me.rerere.rikkahub.ui.components.ai.WorkspaceSelectSheet
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.ui.components.ToggleSurface
 import me.rerere.ui.toast.ToastType
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceStorageArea
-import java.io.File
 import kotlin.uuid.Uuid
 
 @Composable
@@ -163,8 +160,11 @@ private fun Conversation.latestHtml(): HtmlSource? {
     return null
 }
 
+/**
+ * 内嵌于 ChatInput 底栏的紧凑工作区胶囊按钮，替代原先外挂在输入框上方的厚重横栏。
+ */
 @Composable
-internal fun WorkspaceBar(
+internal fun WorkspaceInlineChip(
     conversation: Conversation,
     workspace: WorkspaceEntity?,
     repository: WorkspaceRepository,
@@ -189,17 +189,19 @@ internal fun WorkspaceBar(
     val cwd = remember(workspace?.id, workspace?.type, conversation.workspaceCwd) {
         workspace?.let { relativeProjectFolder(it.workspaceDir(), conversation.workspaceCwd) }
     }
-    var picking by remember(source, workspace?.id) { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var pickingHtml by remember(source, workspace?.id) { mutableStateOf(false) }
     var saving by remember(workspace?.id) { mutableStateOf(false) }
 
     fun save(html: HtmlSource, part: Int) {
         if (workspace == null || saving) return
         saving = true
-        picking = false
+        pickingHtml = false
         scope.launch {
             try {
                 val entry = repository.saveHtml(workspace.id, conversation.workspaceCwd, html.parts[part])
                 onSaved(WorkDocument(Uuid.parse(workspace.id), html.messageId, entry.path, part))
+                navigator.navigate(Screen.WorkspaceFileEditor(workspace.id, WorkspaceStorageArea.FILES.name, entry.path))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -210,81 +212,170 @@ internal fun WorkspaceBar(
         }
     }
 
-    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onChoose, modifier = Modifier.weight(1f)) {
-                    val project = when {
-                        workspace == null -> stringResource(R.string.workspace_select)
-                        workspace.isSsh() -> "SSH · ${workspace.name}"
-                        else -> workspace.name
-                    }
-                    val path = if (cwd.isNullOrEmpty()) project else "$project / $cwd"
-                    Text(path, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Icon(HugeIcons.ArrowDown01, null)
+    val yolo = workspace?.isYoloEnabled() == true
+    val chipLabel = when {
+        workspace == null -> stringResource(R.string.workspace_select)
+        !cwd.isNullOrEmpty() -> "${workspace.name}/$cwd"
+        else -> workspace.name
+    }
+
+    Box {
+        ToggleSurface(
+            checked = yolo,
+            onClick = {
+                if (workspace == null) {
+                    onChoose()
+                } else {
+                    menuExpanded = true
                 }
-                if (workspace != null) {
-                    val yolo = workspace.isYoloEnabled()
-                    val yoloEnabledToast = stringResource(R.string.workspace_yolo_enabled_toast)
-                    val yoloDisabledToast = stringResource(R.string.workspace_yolo_disabled_toast)
-                    val toggleYolo: () -> Unit = {
-                        val next = !yolo
-                        scope.launch {
-                            repository.setWorkspaceYolo(workspace.id, next)
-                            toaster.show(
-                                if (next) yoloEnabledToast else yoloDisabledToast,
-                                type = ToastType.Success,
+            },
+        ) {
+            Row(
+                modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = when {
+                        workspace?.isSsh() == true -> HugeIcons.CloudServer
+                        yolo -> HugeIcons.Zap
+                        else -> HugeIcons.Folder01
+                    },
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = chipLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 96.dp),
+                )
+                Icon(
+                    imageVector = HugeIcons.ArrowDown01,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        if (workspace != null) {
+            val html = source
+            val canSaveHtml = workspace.shellStatus != WorkspaceShellStatus.FILES_MISSING.name &&
+                html != null && !generating && cwd != null &&
+                (html.messageId != document?.messageId || html.parts.size > 1)
+            val hasHtmlGroup = canSaveHtml || document != null
+            val groupCount = if (hasHtmlGroup) 2 else 1
+
+            val showTerminal = workspace.supportsTerminal()
+            val primaryCount = if (showTerminal) 4 else 3
+            val yoloEnabledToast = stringResource(R.string.workspace_yolo_enabled_toast)
+            val yoloDisabledToast = stringResource(R.string.workspace_yolo_disabled_toast)
+
+            DropdownMenuPopup(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = groupCount)) {
+                    var idx = 0
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_select)) },
+                        leadingIcon = { Icon(HugeIcons.ArrowDataTransferVertical, null) },
+                        shape = MenuDefaults.itemShape(index = idx++, count = primaryCount).shape,
+                        onClick = {
+                            menuExpanded = false
+                            onChoose()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_detail_tab_files)) },
+                        leadingIcon = { Icon(HugeIcons.FolderOpen, null) },
+                        shape = MenuDefaults.itemShape(index = idx++, count = primaryCount).shape,
+                        onClick = {
+                            menuExpanded = false
+                            navigator.navigate(Screen.WorkspaceDetail(workspace.id, showFiles = true))
+                        },
+                    )
+                    if (showTerminal) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.workspace_terminal)) },
+                            leadingIcon = { Icon(HugeIcons.ComputerTerminal01, null) },
+                            shape = MenuDefaults.itemShape(index = idx++, count = primaryCount).shape,
+                            onClick = {
+                                menuExpanded = false
+                                navigator.navigate(Screen.WorkspaceTerminal(workspace.id))
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "${stringResource(R.string.workspace_detail_yolo_mode)} (${
+                                    if (yolo) "ON" else "OFF"
+                                })"
+                            )
+                        },
+                        leadingIcon = { Icon(HugeIcons.Zap, null) },
+                        shape = MenuDefaults.itemShape(index = idx, count = primaryCount).shape,
+                        onClick = {
+                            menuExpanded = false
+                            val next = !yolo
+                            scope.launch {
+                                repository.setWorkspaceYolo(workspace.id, next)
+                                toaster.show(
+                                    if (next) yoloEnabledToast else yoloDisabledToast,
+                                    type = ToastType.Success,
+                                )
+                            }
+                        },
+                    )
+                }
+
+                if (hasHtmlGroup) {
+                    Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+                    val htmlCount = listOf(canSaveHtml, document != null).count { it }
+                    var hIdx = 0
+                    DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = groupCount)) {
+                        if (canSaveHtml) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_page_save_html)) },
+                                leadingIcon = { Icon(HugeIcons.FileEdit, null) },
+                                enabled = !saving,
+                                shape = MenuDefaults.itemShape(index = hIdx++, count = htmlCount).shape,
+                                onClick = {
+                                    menuExpanded = false
+                                    if (html.parts.size == 1) save(html, 0) else pickingHtml = true
+                                },
                             )
                         }
-                    }
-                    if (yolo) {
-                        FilledTonalIconButton(
-                            onClick = toggleYolo,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
-                        ) {
-                            Icon(HugeIcons.Zap, stringResource(R.string.workspace_detail_yolo_mode))
-                        }
-                    } else {
-                        IconButton(onClick = toggleYolo) {
-                            Icon(HugeIcons.Zap, stringResource(R.string.workspace_detail_yolo_mode))
-                        }
-                    }
-                    IconButton(onClick = { navigator.navigate(Screen.WorkspaceDetail(workspace.id, showFiles = true)) }) {
-                        Icon(HugeIcons.Folder01, stringResource(R.string.workspace_detail_tab_files))
-                    }
-                    if (workspace.supportsTerminal()) {
-                        IconButton(onClick = { navigator.navigate(Screen.WorkspaceTerminal(workspace.id)) }) {
-                            Icon(HugeIcons.ComputerTerminal01, stringResource(R.string.workspace_terminal))
-                        }
-                    }
-                    val html = source
-                    if (workspace.shellStatus == WorkspaceShellStatus.FILES_MISSING.name) {
-                        TextButton(onClick = { navigator.navigate(Screen.WorkspaceDetail(workspace.id, true)) }) {
-                            Text(stringResource(R.string.workspace_files_needed))
-                        }
-                    } else if (html != null && !generating && cwd != null &&
-                        (html.messageId != document?.messageId || html.parts.size > 1)
-                    ) {
-                        FilledTonalButton(
-                            enabled = !saving,
-                            onClick = { if (html.parts.size == 1) save(html, 0) else picking = true },
-                        ) {
-                            Text(stringResource(R.string.chat_page_save_html))
+                        if (document != null) {
+                            val docName = document.path.substringAfterLast('/')
+                            DropdownMenuItem(
+                                text = { Text(docName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(HugeIcons.FileEdit, null) },
+                                shape = MenuDefaults.itemShape(index = hIdx, count = htmlCount).shape,
+                                onClick = {
+                                    menuExpanded = false
+                                    navigator.navigate(
+                                        Screen.WorkspaceFileEditor(
+                                            document.workspaceId.toString(),
+                                            WorkspaceStorageArea.FILES.name,
+                                            document.path,
+                                        )
+                                    )
+                                },
+                            )
                         }
                     }
                 }
             }
-            if (document != null) DocumentRow(document, repository)
         }
     }
 
     val html = source
-    if (picking && html != null) {
+    if (pickingHtml && html != null) {
         AlertDialog(
-            onDismissRequest = { picking = false },
+            onDismissRequest = { pickingHtml = false },
             title = { Text(stringResource(R.string.chat_page_save_html)) },
             text = {
                 androidx.compose.foundation.lazy.LazyColumn {
@@ -303,81 +394,8 @@ internal fun WorkspaceBar(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { picking = false }) { Text(stringResource(R.string.common_cancel)) }
+                TextButton(onClick = { pickingHtml = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
-    }
-}
-
-@Composable
-private fun DocumentRow(document: WorkDocument, repository: WorkspaceRepository) {
-    val navigator = LocalNavController.current
-    val context = LocalContext.current
-    val toaster = LocalToaster.current
-    val scope = rememberCoroutineScope()
-    val id = document.workspaceId.toString()
-    val name = document.path.substringAfterLast('/')
-    val area = WorkspaceStorageArea.FILES
-    val failure = stringResource(R.string.error_title_operation)
-
-    fun transfer(action: suspend () -> Unit) {
-        scope.launch {
-            try {
-                action()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toaster.show(e.message ?: failure, type = ToastType.Error)
-            }
-        }
-    }
-
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-        if (uri != null) transfer {
-            withContext(Dispatchers.IO) {
-                checkNotNull(context.contentResolver.openOutputStream(uri)).use {
-                    repository.exportFile(id, area, document.path, it)
-                }
-            }
-        }
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        TextButton(
-            onClick = { navigator.navigate(Screen.WorkspaceFileEditor(id, area.name, document.path)) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(HugeIcons.FileEdit, null)
-            Text(name, Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        IconButton(onClick = { export.launch(name) }) {
-            Icon(HugeIcons.FileExport, stringResource(R.string.common_export))
-        }
-        IconButton(onClick = {
-            transfer {
-                val file = withContext(Dispatchers.IO) {
-                    val shareRoot = File(context.cacheDir, "workspace-share")
-                    val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1_000L
-                    shareRoot.listFiles()?.forEach { old ->
-                        if (old.lastModified() in 1 until cutoff) old.deleteRecursively()
-                    }
-                    val folder = File(shareRoot, Uuid.random().toString()).apply { mkdirs() }
-                    File(folder, name).also { copy ->
-                        copy.outputStream().use { repository.exportFile(id, area, document.path, it) }
-                    }
-                }
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/html"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(intent, null))
-            }
-        }) {
-            Icon(HugeIcons.Share04, stringResource(R.string.common_share))
-        }
     }
 }

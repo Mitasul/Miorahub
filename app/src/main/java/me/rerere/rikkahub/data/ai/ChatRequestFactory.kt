@@ -393,7 +393,10 @@ internal fun Assistant.forWorkTarget(target: WorkTarget?): Assistant = if (targe
         mcpServers = emptySet(),
         enabledSkills = emptySet(),
         localTools = localTools.filterNot {
-            it == LocalToolOption.PhoneUse || it == LocalToolOption.Calendar || it == LocalToolOption.Clipboard
+            it == LocalToolOption.PhoneUse ||
+                it == LocalToolOption.PhoneFiles ||
+                it == LocalToolOption.Calendar ||
+                it == LocalToolOption.Clipboard
         },
     )
 } else {

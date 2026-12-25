@@ -59,8 +59,11 @@ import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.hasAllFilesAccessPermission
 import me.rerere.rikkahub.utils.hasUsageStatsPermission
+import me.rerere.rikkahub.utils.isPhoneFilesSupported
 import me.rerere.rikkahub.utils.openAccessibilitySettings
+import me.rerere.rikkahub.utils.openAllFilesAccessSettings
 import me.rerere.rikkahub.utils.openUsageAccessSettings
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -114,13 +117,16 @@ private fun AssistantLocalToolContent(
     val phoneUseServiceOn = phoneUseManager.controller.collectAsStateWithLifecycle().value != null
     // 系统设置里勾选着但服务没连上：被系统停掉了，要关掉重开。从系统设置回来时重新读
     var phoneUseCheckedInSystem by remember { mutableStateOf(isPhoneUseCheckedInSystem(context)) }
+    var allFilesGranted by remember { mutableStateOf(hasAllFilesAccessPermission()) }
     LifecycleResumeEffect(Unit) {
         phoneUseCheckedInSystem = isPhoneUseCheckedInSystem(context)
+        allFilesGranted = hasAllFilesAccessPermission()
         onPauseOrDispose {}
     }
     val phoneUseServiceStopped = !phoneUseServiceOn && phoneUseCheckedInSystem
     val permissionRequiredText =
         stringResource(R.string.assistant_page_local_tools_screen_time_permission_required)
+    val allFilesRequiredText = stringResource(R.string.phone_files_access_permission_required)
     val floatingWindowRequiredText =
         stringResource(R.string.assistant_page_local_tools_phone_use_floating_window_required)
     val enableServiceText = stringResource(R.string.assistant_page_local_tools_phone_use_enable_service)
@@ -160,6 +166,10 @@ private fun AssistantLocalToolContent(
                 type = ToastType.Warning,
             )
             context.openAccessibilitySettings()
+        }
+        if (enabled && option == LocalToolOption.PhoneFiles && !hasAllFilesAccessPermission()) {
+            toaster.show(message = allFilesRequiredText, type = ToastType.Warning)
+            context.openAllFilesAccessSettings()
         }
         if (enabled && option == LocalToolOption.ScreenTime && !context.hasUsageStatsPermission()) {
             toaster.show(message = permissionRequiredText, type = ToastType.Warning)
@@ -280,6 +290,24 @@ private fun AssistantLocalToolContent(
                 title = R.string.assistant_page_local_tools_chart_display_title,
                 description = R.string.assistant_page_local_tools_chart_display_desc,
             )
+            if (isPhoneFilesSupported) {
+                toolItem(
+                    option = LocalToolOption.PhoneFiles,
+                    icon = HugeIcons.SmartPhone01,
+                    title = { Text(stringResource(R.string.phone_files_access_title)) },
+                    description = {
+                        Column {
+                            Text(stringResource(R.string.phone_files_access_desc))
+                            if (LocalToolOption.PhoneFiles in assistant.localTools && !allFilesGranted) {
+                                Text(
+                                    text = allFilesRequiredText,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
             // 只有 github 渠道的 Android 11 及以上才有
             if (PhoneUseManager.isSupported) {
                 toolItem(

@@ -29,7 +29,12 @@ class WorkModeTest {
             enableWebSearch = true,
             mcpServers = setOf(Uuid.random()),
             enabledSkills = setOf("writer"),
-            localTools = listOf(LocalToolOption.PhoneUse, LocalToolOption.Clipboard, LocalToolOption.TimeInfo),
+            localTools = listOf(
+                LocalToolOption.PhoneUse,
+                LocalToolOption.PhoneFiles,
+                LocalToolOption.Clipboard,
+                LocalToolOption.TimeInfo,
+            ),
         )
         val chat = prepared.forWorkTarget(null)
         assertTrue(chat.enableWebSearch)

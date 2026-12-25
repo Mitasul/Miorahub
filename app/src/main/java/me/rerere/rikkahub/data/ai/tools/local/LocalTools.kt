@@ -8,6 +8,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
+import me.rerere.rikkahub.utils.isPhoneFilesSupported
 import me.rerere.tts.provider.TTSManager
 
 class LocalTools(
@@ -35,6 +36,10 @@ class LocalTools(
     val calendarCreateTool by lazy { buildCalendarCreateTool(context) }
 
     val chartDisplayTool by lazy { buildChartDisplayTool() }
+
+    val phoneFilesEngine by lazy { PhoneFilesEngine() }
+
+    val phoneFilesTools by lazy { buildPhoneFilesTools(phoneFilesEngine) }
 
     val phoneUseTool by lazy {
         buildPhoneUseTool(
@@ -82,6 +87,9 @@ class LocalTools(
         // 不支持的渠道和系统版本上，之前在别处开过（比如导入的备份）也不提供
         if (options.contains(LocalToolOption.PhoneUse) && PhoneUseManager.isSupported) {
             tools.add(phoneUseTool)
+        }
+        if (options.contains(LocalToolOption.PhoneFiles) && isPhoneFilesSupported) {
+            tools.addAll(phoneFilesTools)
         }
         return tools
     }
