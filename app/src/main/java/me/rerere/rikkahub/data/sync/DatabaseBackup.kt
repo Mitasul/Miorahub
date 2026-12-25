@@ -56,6 +56,58 @@ internal object DatabaseBackup {
         removeSidecars(databaseFile)
     }
 
+    fun rebaseAttachments(database: SupportSQLiteDatabase, paths: PortableAttachment) {
+        database.beginTransaction()
+        try {
+            val jsonColumns = listOf(
+                "message_node" to "messages",
+                "favorites" to "snapshot_json",
+                "media_creation_session" to "draft",
+                "media_creation_record" to "inputs",
+                "media_creation_record" to "outputs",
+            )
+            for ((table, column) in jsonColumns) {
+                rewriteColumn(database, table, column, paths::rewriteJson)
+            }
+            rewriteColumn(database, "GenMediaEntity", "path", paths::rebase)
+            rewriteColumn(database, "managed_files", "relative_path", paths::rebase)
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    // Only page row IDs through CursorWindow. A single message can exceed its size limit.
+    private fun rewriteColumn(
+        database: SupportSQLiteDatabase,
+        table: String,
+        column: String,
+        rewrite: (String) -> String,
+    ) {
+        val candidates = PortableAttachment.folders.joinToString(" OR ") { "instr($column, '$it/') > 0" }
+        database.compileStatement("SELECT $column FROM $table WHERE rowid = ?").use { read ->
+            var after = 0L
+            while (true) {
+                val ids = database.query(
+                    "SELECT rowid FROM $table WHERE rowid > ? AND ($candidates) ORDER BY rowid LIMIT 128",
+                    arrayOf(after),
+                ).use { cursor ->
+                    buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
+                }
+                if (ids.isEmpty()) break
+                for (id in ids) {
+                    read.bindLong(1, id)
+                    val original = read.simpleQueryForString() ?: continue
+                    val updated = rewrite(original)
+                    if (updated != original) {
+                        database.execSQL("UPDATE $table SET $column = ? WHERE rowid = ?", arrayOf<Any>(updated, id))
+                    }
+                }
+                after = ids.last()
+            }
+        }
+    }
+
     fun checkpoint(database: SupportSQLiteDatabase) {
         database.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
             check(cursor.moveToFirst() && cursor.getInt(0) == 0) {

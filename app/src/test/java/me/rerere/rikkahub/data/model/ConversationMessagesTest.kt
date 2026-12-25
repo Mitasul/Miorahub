@@ -92,6 +92,22 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun repeatedCallIdsOnlyApproveTheSelectedPendingMessage() {
+        val pending = toolReply(ToolApprovalState.Pending)
+        val alternative = pending.copy(id = Uuid.random())
+        val other = pending.copy(id = Uuid.random())
+        val conversation = conversationOf(
+            other.toMessageNode(),
+            MessageNode(messages = listOf(alternative, pending), selectIndex = 1),
+        )
+        val callId = pending.getTools().single().toolCallId
+        val updated = conversation.withToolApproval(callId, ToolApprovalState.Approved)!!
+        assertEquals(other, updated.currentMessages.first())
+        assertEquals(alternative, updated.messageNodes.last().messages.first())
+        assertEquals(ToolApprovalState.Approved, updated.currentMessages.last().getTools().single().approvalState)
+    }
+
+    @Test
     fun `approval for a tool that is no longer pending is ignored`() {
         val reply = toolReply(ToolApprovalState.Approved)
         val toolCallId = reply.getTools().single().toolCallId

@@ -18,6 +18,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.sync.S3BackupItem
+import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.importer.ChatboxImporter
 import me.rerere.rikkahub.data.sync.importer.CherryStudioProviderImporter
@@ -33,6 +34,7 @@ private const val TAG = "BackupVM"
 class BackupVM(
     private val settingsStore: SettingsStore,
     private val webDavSync: WebDavSync,
+    private val backupManager: BackupManager,
     private val s3Sync: S3Sync,
     private val conversationRepository: ConversationRepository,
     private val filesManager: FilesManager,
@@ -98,19 +100,29 @@ class BackupVM(
     }
 
     suspend fun exportToFile(): File {
-        val file = webDavSync.prepareBackupFile(
-            settings.value.webDavConfig.copy(items = localBackupItems.value)
+        val file = backupManager.createBackup(
+            includeDatabase = WebDavConfig.BackupItem.DATABASE in localBackupItems.value,
+            includeFiles = WebDavConfig.BackupItem.FILES in localBackupItems.value,
+            includeProjects = true,
         )
         recordBackupTime()
         return file
     }
 
-    suspend fun restoreFromLocalFile(file: File) {
-        webDavSync.restoreFromLocalFile(
-            file,
-            settings.value.webDavConfig.copy(items = localBackupItems.value),
+    suspend fun restoreFromLocalFile(file: File, fromRikkaHub: Boolean = false) {
+        backupManager.stageRestore(
+            archive = file,
+            includeDatabase = fromRikkaHub || WebDavConfig.BackupItem.DATABASE in localBackupItems.value,
+            includeFiles = fromRikkaHub || WebDavConfig.BackupItem.FILES in localBackupItems.value,
+            keepRecovery = true,
         )
     }
+
+    suspend fun hasRecovery() = backupManager.hasRecovery()
+
+    suspend fun restoreRecovery() = backupManager.restoreRecovery()
+
+    suspend fun missingAfterImport() = backupManager.missingAfterImport()
 
     suspend fun restoreFromChatBox(file: File): ChatboxRestoreResult = withContext(Dispatchers.IO) {
         val currentSettings = settings.value

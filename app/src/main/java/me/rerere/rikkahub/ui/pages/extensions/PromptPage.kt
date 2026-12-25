@@ -79,12 +79,12 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Delete01
-import me.rerere.hugeicons.stroke.Download01
-import me.rerere.hugeicons.stroke.FileDownload
 import me.rerere.hugeicons.stroke.FileImport
+import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Share03
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.export.LorebookSerializer
 import me.rerere.rikkahub.data.export.ModeInjectionSerializer
 import me.rerere.rikkahub.ui.hooks.rememberExporter
@@ -118,10 +118,11 @@ import sh.calvin.reorderable.ReorderableColumn
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private enum class PromptTab(
+enum class PromptTab(
     override val icon: ImageVector,
     @param:StringRes private val labelRes: Int,
 ) : PagerTab {
+    PRESETS(HugeIcons.Layers01, R.string.prompt_preset_tab),
     MODE_INJECTIONS(HugeIcons.MagicWand01, R.string.prompt_page_mode_injection_tab),
     LOREBOOKS(HugeIcons.Book01, R.string.prompt_page_lorebook_tab);
 
@@ -130,9 +131,13 @@ private enum class PromptTab(
 }
 
 @Composable
-fun PromptPage(vm: PromptVM = koinViewModel()) {
+fun PromptPage(
+    initialTab: PromptTab = PromptTab.PRESETS,
+    assistantId: String? = null,
+    vm: PromptVM = koinViewModel(),
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val pagerState = rememberPagerState { PromptTab.entries.size }
+    val pagerState = rememberPagerState(initialPage = initialTab.ordinal) { PromptTab.entries.size }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -166,6 +171,16 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
                     .weight(1f),
             ) { page ->
                 when (PromptTab.entries[page]) {
+                    PromptTab.PRESETS -> if (!settings.init) {
+                        PromptPresetPanel(
+                            settings = settings,
+                            assistant = settings.assistants.firstOrNull { it.id.toString() == assistantId }
+                                ?: settings.getCurrentAssistant(),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            vm = vm,
+                        )
+                    }
+
                     PromptTab.MODE_INJECTIONS -> ModeInjectionTab(
                         modeInjections = settings.modeInjections,
                         onUpdate = { vm.updateSettings { latest -> latest.copy(modeInjections = it) } }

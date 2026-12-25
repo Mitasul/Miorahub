@@ -12,6 +12,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,7 +25,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.toast.ToastType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.FileImport
@@ -55,8 +60,16 @@ fun ImportExportTab(
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var deepSeekImportResult by remember { mutableStateOf<DeepSeekImportResult?>(null) }
 
-    // 导入类型：local、chatbox、cherry、deepseek
-    var importType by remember { mutableStateOf("local") }
+    var importType by rememberSaveable { mutableStateOf("local") }
+    var hasRecovery by remember { mutableStateOf(false) }
+    var missing by remember { mutableStateOf(emptyList<String>()) }
+    var showMissing by remember { mutableStateOf(false) }
+    LaunchedEffect(vm, isRestoring) {
+        if (!isRestoring) {
+            hasRecovery = vm.hasRecovery()
+            missing = vm.missingAfterImport()
+        }
+    }
 
     // 创建文件保存的launcher
     val createDocumentLauncher = rememberLauncherForActivityResult(
@@ -65,32 +78,34 @@ fun ImportExportTab(
         uri?.let { targetUri ->
             scope.launch {
                 isExporting = true
-                runCatching {
-                    // 导出文件
-                    val exportFile = vm.exportToFile()
-
-                    // 复制到用户选择的位置
-                    context.contentResolver.openOutputStream(targetUri)?.use { outputStream ->
-                        FileInputStream(exportFile).use { inputStream ->
-                            inputStream.copyTo(outputStream)
+                try {
+                    runCatching {
+                        val exportFile = vm.exportToFile()
+                        try {
+                            withContext(Dispatchers.IO) {
+                                checkNotNull(context.contentResolver.openOutputStream(targetUri)).use { out ->
+                                    FileInputStream(exportFile).use { it.copyTo(out) }
+                                }
+                            }
+                        } finally {
+                            exportFile.delete()
                         }
+
+                        toaster.show(
+                            context.getString(R.string.backup_page_backup_success),
+                            type = ToastType.Success
+                        )
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        e.printStackTrace()
+                        toaster.show(
+                            context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
+                            type = ToastType.Error
+                        )
                     }
-
-                    // 清理临时文件
-                    exportFile.delete()
-
-                    toaster.show(
-                        context.getString(R.string.backup_page_backup_success),
-                        type = ToastType.Success
-                    )
-                }.onFailure { e ->
-                    e.printStackTrace()
-                    toaster.show(
-                        context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
-                        type = ToastType.Error
-                    )
+                } finally {
+                    isExporting = false
                 }
-                isExporting = false
             }
         }
     }
@@ -102,82 +117,77 @@ fun ImportExportTab(
         uri?.let { sourceUri ->
             scope.launch {
                 isRestoring = true
-                runCatching {
-                    when (importType) {
-                        "local" -> {
-                            // 本地备份导入：处理zip文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_restore_${System.currentTimeMillis()}.zip")
-
-                            context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                FileOutputStream(tempFile).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                            }
-
-                            // 从临时文件恢复
-                            vm.restoreFromLocalFile(tempFile)
-
-                            // 清理临时文件
-                            tempFile.delete()
-                        }
-
-                        "chatbox" -> {
-                            // Chatbox Backup v2：处理 ZIP 文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_chatbox_${System.currentTimeMillis()}.zip")
-
-                            try {
-                                context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                    FileOutputStream(tempFile).use { outputStream ->
-                                        inputStream.copyTo(outputStream)
+                try {
+                    runCatching {
+                        when (importType) {
+                            "local", "rikkahub" -> withContext(Dispatchers.IO) {
+                                val tempFile = File.createTempFile("local-import-", ".zip", context.cacheDir)
+                                try {
+                                    checkNotNull(context.contentResolver.openInputStream(sourceUri)).use { input ->
+                                        tempFile.outputStream().use { input.copyTo(it) }
                                     }
-                                }
-
-                                vm.restoreFromChatBox(tempFile)
-                            } finally {
-                                tempFile.delete()
-                            }
-                        }
-
-                        "deepseek" -> {
-                            deepSeekImportResult = vm.restoreFromDeepSeek(sourceUri)
-                        }
-
-                        "cherry" -> {
-                            // Cherry Studio导入：处理zip文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_cherry_${System.currentTimeMillis()}.zip")
-
-                            context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                FileOutputStream(tempFile).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
+                                    vm.restoreFromLocalFile(tempFile, fromRikkaHub = importType == "rikkahub")
+                                } finally {
+                                    tempFile.delete()
                                 }
                             }
 
-                            // 从Cherry Studio备份恢复
-                            vm.restoreFromCherryStudio(tempFile)
+                            "chatbox" -> withContext(Dispatchers.IO) {
+                                // Chatbox Backup v2：处理 ZIP 文件
+                                val tempFile = File.createTempFile("temp_chatbox_", ".zip", context.cacheDir)
+                                try {
+                                    context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
+                                        FileOutputStream(tempFile).use { outputStream ->
+                                            inputStream.copyTo(outputStream)
+                                        }
+                                    }
+                                    vm.restoreFromChatBox(tempFile)
+                                } finally {
+                                    tempFile.delete()
+                                }
+                            }
 
-                            // 清理临时文件
-                            tempFile.delete()
+                            "deepseek" -> {
+                                deepSeekImportResult = vm.restoreFromDeepSeek(sourceUri)
+                            }
+
+                            "cherry" -> withContext(Dispatchers.IO) {
+                                // Cherry Studio导入：处理zip文件
+                                val tempFile = File.createTempFile("temp_cherry_", ".zip", context.cacheDir)
+                                try {
+                                    context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
+                                        FileOutputStream(tempFile).use { outputStream ->
+                                            inputStream.copyTo(outputStream)
+                                        }
+                                    }
+                                    vm.restoreFromCherryStudio(tempFile)
+                                } finally {
+                                    tempFile.delete()
+                                }
+                            }
                         }
-                    }
 
-                    if (importType != "deepseek") {
+                        if (importType != "deepseek") {
+                            toaster.show(
+                                context.getString(
+                                    if (importType == "rikkahub" || importType == "local") R.string.backup_page_import_pending
+                                    else R.string.backup_page_restore_success
+                                ),
+                                type = ToastType.Success
+                            )
+                            onShowRestartDialog()
+                        }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        e.printStackTrace()
                         toaster.show(
-                            context.getString(R.string.backup_page_restore_success),
-                            type = ToastType.Success
+                            context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
+                            type = ToastType.Error
                         )
-                        onShowRestartDialog()
                     }
-                }.onFailure { e ->
-                    e.printStackTrace()
-                    toaster.show(
-                        context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
-                        type = ToastType.Error
-                    )
+                } finally {
+                    isRestoring = false
                 }
-                isRestoring = false
             }
         }
     }
@@ -199,7 +209,7 @@ fun ImportExportTab(
             ) { item ->
                 when (item) {
                     WebDavConfig.BackupItem.DATABASE -> stringResource(R.string.backup_page_chat_records)
-                    WebDavConfig.BackupItem.FILES -> stringResource(R.string.backup_page_files)
+                    WebDavConfig.BackupItem.FILES -> stringResource(R.string.backup_page_local_files)
                 }
             }
             item(
@@ -207,7 +217,7 @@ fun ImportExportTab(
                     {
                         val timestamp = LocalDateTime.now()
                             .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                        createDocumentLauncher.launch("rikkahub_backup_$timestamp.zip")
+                        createDocumentLauncher.launch("miorahub_backup_$timestamp.zip")
                     }
                 } else null,
                 headlineContent = { Text(stringResource(R.string.backup_page_local_backup_export)) },
@@ -226,6 +236,7 @@ fun ImportExportTab(
             item(
                 onClick = if (!isRestoring) {
                     {
+                        importType = "local"
                         showImportConfirmDialog = true
                     }
                 } else null,
@@ -243,11 +254,43 @@ fun ImportExportTab(
                     BackupActionIcon(HugeIcons.FileImport, loading = isRestoring && importType == "local")
                 },
             )
+            if (hasRecovery) {
+                item(
+                    onClick = if (isRestoring) null else {
+                        {
+                            importType = "recovery"
+                            showImportConfirmDialog = true
+                        }
+                    },
+                    headlineContent = { Text(stringResource(R.string.backup_page_rollback)) },
+                    leadingContent = {
+                        BackupActionIcon(HugeIcons.FileImport, loading = isRestoring && importType == "recovery")
+                    },
+                )
+            }
+            if (missing.isNotEmpty()) {
+                item(
+                    onClick = { showMissing = true },
+                    headlineContent = { Text(stringResource(R.string.backup_page_missing_items, missing.size)) },
+                )
+            }
         }
 
         CardGroup(
             title = { Text(stringResource(R.string.backup_page_import_from_other_app)) },
         ) {
+            item(
+                onClick = if (isRestoring) null else {
+                    {
+                        importType = "rikkahub"
+                        showImportConfirmDialog = true
+                    }
+                },
+                headlineContent = { Text(stringResource(R.string.backup_page_import_rikka)) },
+                leadingContent = {
+                    BackupActionIcon(HugeIcons.FileImport, loading = isRestoring && importType == "rikkahub")
+                },
+            )
             item(
                 onClick = if (!isRestoring) {
                     {
@@ -317,17 +360,58 @@ fun ImportExportTab(
         )
     }
 
+    if (showMissing) {
+        AlertDialog(
+            onDismissRequest = { showMissing = false },
+            title = { Text(stringResource(R.string.backup_page_missing_items, missing.size)) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    items(missing.size) { Text(missing[it]) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMissing = false }) { Text(stringResource(R.string.confirm)) }
+            },
+        )
+    }
+
     if (showImportConfirmDialog) {
+        val recovery = importType == "recovery"
+        val title = when (importType) {
+            "rikkahub" -> R.string.backup_page_import_rikka
+            "recovery" -> R.string.backup_page_rollback
+            else -> R.string.backup_page_local_backup_import
+        }
         AlertDialog(
             onDismissRequest = { showImportConfirmDialog = false },
-            title = { Text(stringResource(R.string.backup_page_local_backup_import)) },
-            text = { Text(stringResource(R.string.backup_page_import_overwrite_confirm)) },
+            title = { Text(stringResource(title)) },
+            text = {
+                Text(stringResource(if (recovery) R.string.backup_page_rollback_confirm else R.string.backup_page_import_keep_copy))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showImportConfirmDialog = false
-                        importType = "local"
-                        openDocumentLauncher.launch(arrayOf("application/zip"))
+                        if (recovery) {
+                            isRestoring = true
+                            scope.launch {
+                                try {
+                                    vm.restoreRecovery()
+                                    onShowRestartDialog()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toaster.show(
+                                        context.getString(R.string.backup_page_restore_failed, e.message.orEmpty()),
+                                        type = ToastType.Error,
+                                    )
+                                } finally {
+                                    isRestoring = false
+                                }
+                            }
+                        } else {
+                            openDocumentLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+                        }
                     }
                 ) {
                     Text(stringResource(R.string.confirm))

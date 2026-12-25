@@ -32,9 +32,9 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,48 +42,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
-import kotlin.uuid.Uuid
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Alert01
 import me.rerere.hugeicons.stroke.ArrowLeft01
-import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Camera01
-import me.rerere.hugeicons.stroke.Codesandbox
-import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Files02
-import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Package
 import me.rerere.hugeicons.stroke.Package01
 import me.rerere.hugeicons.stroke.PaintBoard
-import me.rerere.hugeicons.stroke.Settings02
+import me.rerere.hugeicons.stroke.Tap01
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.hugeicons.stroke.Voice
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
-import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.lastContextTokens
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.phoneuse.PhoneUseManager
+import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
+import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.rikkahub.ui.components.ui.ExtensionSelector
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.utils.formatNumber
-import me.rerere.workspace.WorkspaceShellStatus
+import me.rerere.rikkahub.utils.openAccessibilitySettings
+import me.rerere.ui.toast.ToastType
 import org.koin.compose.koinInject
+import kotlin.uuid.Uuid
 
 // 顺序决定切换方向：往后是进入下一级，往前是返回
 private enum class FilesPickerPage {
@@ -109,8 +113,10 @@ internal fun FilesPicker(
     state: ChatInputState,
     mcpManager: McpManager,
     onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
+    onStopCompression: (() -> Unit)?,
+    onUpdateAutoCompress: (Boolean, Int) -> Unit,
     onUpdateAssistant: (Assistant) -> Unit,
-    onUpdateWorkspaceCwd: (String?) -> Unit,
+    onSelectPromptPreset: (Uuid?) -> Unit,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
     showCompressDialog: Boolean,
@@ -126,15 +132,6 @@ internal fun FilesPicker(
 ) {
     val settings = LocalSettings.current
     val provider = chatModel?.findProvider(providers = settings.providers)
-    val navController = LocalNavController.current
-    val workspaceRepository: WorkspaceRepository = koinInject()
-    val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
-
-    val boundWorkspace = remember(workspaces, assistant.workspaceId) {
-        workspaces.find { it.id == assistant.workspaceId?.toString() }
-    }
-    val showCwd = boundWorkspace != null && boundWorkspace.shellStatus == WorkspaceShellStatus.READY.name
-    var showCwdSheet by remember { mutableStateOf(false) }
 
     var page by remember { mutableStateOf(FilesPickerPage.MAIN) }
     // 在子页面时，返回键回到上一级而不是关闭 sheet
@@ -165,6 +162,9 @@ internal fun FilesPicker(
 
             FilesPickerPage.EXTENSIONS -> ExtensionPickerPage(
                 assistant = assistant,
+                conversation = conversation,
+                draft = state.textContent.text.toString(),
+                onSelectPromptPreset = onSelectPromptPreset,
                 settings = settings,
                 onUpdateAssistant = onUpdateAssistant,
                 onBack = { page = FilesPickerPage.MAIN },
@@ -216,11 +216,11 @@ internal fun FilesPicker(
                 )
 
                 // 分段列表：各项按显示条件依次占位，首尾项才有大圆角
-                val showWorkspace = workspaces.isNotEmpty()
-                val showMcp = settings.mcpServers.isNotEmpty()
+                val showMcp = conversation.config?.workMode == true && settings.mcpServers.isNotEmpty()
+                val showPhoneUse = conversation.config?.workMode == true && PhoneUseManager.isSupported
                 // 限制了上下文消息数就是滚动上下文，旧消息会自动移出，不需要压缩
                 val showCompress = assistant.contextMessageLimit <= 0
-                val itemCount = 2 + listOf(showWorkspace, showWorkspace && showCwd, showMcp, showCompress).count { it }
+                val itemCount = 2 + listOf(showMcp, showPhoneUse, showCompress).count { it }
                 var itemIndex = 0
                 Column(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
@@ -233,51 +233,6 @@ internal fun FilesPicker(
                         onClick = { page = FilesPickerPage.SEARCH },
                     )
 
-                    if (showWorkspace) {
-                        WorkspacePickerListItem(
-                            assistant = assistant,
-                            workspaces = workspaces,
-                            shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
-                            onUpdateAssistant = onUpdateAssistant,
-                            onNavigateToDetail = { id ->
-                                onDismiss()
-                                navController.navigate(Screen.WorkspaceDetail(id))
-                            },
-                            onNavigateToTerminal = { id ->
-                                onDismiss()
-                                navController.navigate(Screen.WorkspaceTerminal(id))
-                            },
-                            onNavigateToManage = {
-                                onDismiss()
-                                navController.navigate(Screen.Workspaces)
-                            },
-                        )
-
-                        // Workspace CWD
-                        if (showCwd) {
-                            SegmentedListItem(
-                                onClick = { showCwdSheet = true },
-                                shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = HugeIcons.Folder01,
-                                        contentDescription = stringResource(R.string.workspace_cwd_select_directory),
-                                    )
-                                },
-                                trailingContent = {
-                                    Icon(HugeIcons.ArrowRight01, contentDescription = null)
-                                },
-                            ) {
-                                Text(
-                                    text = conversation.workspaceCwd ?: boundWorkspace?.workspaceDir().orEmpty(),
-                                    // 路径的末尾更有辨识度，放不下时省略开头
-                                    maxLines = 1,
-                                    overflow = TextOverflow.StartEllipsis,
-                                )
-                            }
-                        }
-                    }
-
                     if (showMcp) {
                         McpPickerListItem(
                             assistant = assistant,
@@ -288,12 +243,22 @@ internal fun FilesPicker(
                         )
                     }
 
-                    // Extensions (Quick Messages + Prompt Injections + Skills)
+                    if (showPhoneUse) {
+                        PhoneUsePickerListItem(
+                            assistant = assistant,
+                            settings = settings,
+                            shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
+                            onUpdateAssistant = onUpdateAssistant,
+                            onDismiss = onDismiss,
+                        )
+                    }
+
                     val activeCount =
                         assistant.quickMessageIds.size +
+                            (if (assistant.promptPresetId == null) 0 else 1) +
                             assistant.modeInjectionIds.size +
                             assistant.lorebookIds.size +
-                            assistant.enabledSkills.size
+                            (if (conversation.config?.workMode == true) assistant.enabledSkills.size else 0)
                     SegmentedListItem(
                         onClick = { page = FilesPickerPage.EXTENSIONS },
                         shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
@@ -309,7 +274,7 @@ internal fun FilesPicker(
                             }
                         },
                     ) {
-                        Text(stringResource(R.string.assistant_page_tab_extensions))
+                        Text(stringResource(R.string.prompt_preset_extensions))
                     }
 
                     // Compress History Button
@@ -354,7 +319,12 @@ internal fun FilesPicker(
                                 }
                             },
                         ) {
-                            Text(stringResource(R.string.chat_page_compress_context))
+                            Text(
+                                stringResource(
+                                    if (onStopCompression != null) R.string.chat_page_compressing
+                                    else R.string.chat_page_compress_context
+                                )
+                            )
                         }
                     }
                 }
@@ -362,101 +332,19 @@ internal fun FilesPicker(
         }
     }
 
-    if (showCwdSheet && boundWorkspace != null) {
-        WorkspaceCwdPickerSheet(
-            workspaceId = boundWorkspace.id,
-            workspaceDir = boundWorkspace.workspaceDir(),
-            currentCwd = conversation.workspaceCwd,
-            onSelectCwd = { newCwd ->
-                onUpdateWorkspaceCwd(newCwd)
-            },
-            onDismiss = { showCwdSheet = false },
-        )
-    }
-
     // Compress Context Dialog
     if (showCompressDialog) {
-        CompressContextDialog(onDismiss = {
-            onShowCompressDialogChange(false)
-            onDismiss()
-        }, onConfirm = onCompressContext)
-    }
-}
-
-@Composable
-private fun WorkspacePickerListItem(
-    assistant: Assistant,
-    workspaces: List<WorkspaceEntity>,
-    shapes: ListItemShapes,
-    onUpdateAssistant: (Assistant) -> Unit,
-    onNavigateToDetail: (String) -> Unit,
-    onNavigateToTerminal: (String) -> Unit,
-    onNavigateToManage: () -> Unit,
-) {
-    var showSheet by remember { mutableStateOf(false) }
-    val boundWorkspace = remember(workspaces, assistant.workspaceId) {
-        workspaces.find { it.id == assistant.workspaceId?.toString() }
-    }
-
-    SegmentedListItem(
-        onClick = { showSheet = true },
-        shapes = shapes,
-        leadingContent = {
-            Icon(
-                imageVector = HugeIcons.Codesandbox,
-                contentDescription = null,
-            )
-        },
-        supportingContent = {
-            Text(
-                text = boundWorkspace?.name ?: stringResource(R.string.assistant_page_workspace_unbound),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        trailingContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (boundWorkspace != null) {
-                    IconButton(onClick = { onNavigateToDetail(boundWorkspace.id) }) {
-                        Icon(
-                            imageVector = HugeIcons.Settings02,
-                            contentDescription = stringResource(R.string.workspace_detail),
-                        )
-                    }
-                    if (boundWorkspace.supportsTerminal()) {
-                        IconButton(onClick = { onNavigateToTerminal(boundWorkspace.id) }) {
-                            Icon(
-                                imageVector = HugeIcons.ComputerTerminal01,
-                                contentDescription = stringResource(R.string.workspace_terminal),
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) {
-        Text(stringResource(R.string.assistant_page_workspace))
-    }
-
-    if (showSheet) {
-        WorkspaceSelectSheet(
-            assistant = assistant,
-            workspaces = workspaces,
-            onSelect = { workspaceId ->
-                val newId = workspaceId?.let { Uuid.parse(it) }
-                if (newId != assistant.workspaceId) {
-                    // 会话的工作目录随工作区一并重置
-                    onUpdateAssistant(assistant.copy(workspaceId = newId))
-                }
-                showSheet = false
+        CompressContextDialog(
+            autoEnabled = settings.enableAutoCompress,
+            autoAtK = settings.autoCompressAtK,
+            contextLength = chatModel?.contextLength,
+            onUpdateAutoCompress = onUpdateAutoCompress,
+            onStop = onStopCompression,
+            onDismiss = {
+                onShowCompressDialogChange(false)
+                onDismiss()
             },
-            onManage = {
-                showSheet = false
-                onNavigateToManage()
-            },
-            onDismiss = { showSheet = false },
+            onConfirm = onCompressContext,
         )
     }
 }
@@ -465,6 +353,9 @@ private fun WorkspacePickerListItem(
 @Composable
 private fun ExtensionPickerPage(
     assistant: Assistant,
+    conversation: Conversation,
+    draft: String,
+    onSelectPromptPreset: (Uuid?) -> Unit,
     settings: Settings,
     onUpdateAssistant: (Assistant) -> Unit,
     onBack: () -> Unit,
@@ -479,7 +370,7 @@ private fun ExtensionPickerPage(
             .padding(horizontal = 16.dp),
     ) {
         SheetHeader(
-            title = stringResource(R.string.assistant_page_tab_extensions),
+            title = stringResource(R.string.prompt_preset_extensions),
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(HugeIcons.ArrowLeft01, contentDescription = stringResource(R.string.back))
@@ -488,6 +379,10 @@ private fun ExtensionPickerPage(
         )
         ExtensionSelector(
             assistant = assistant,
+            conversation = conversation,
+            draft = draft,
+            onSelectPromptPreset = onSelectPromptPreset,
+            showSkills = conversation.config?.workMode == true,
             settings = settings,
             onUpdate = onUpdateAssistant,
             modifier = Modifier.weight(1f),
@@ -495,9 +390,9 @@ private fun ExtensionPickerPage(
                 onDismissAll()
                 navController.navigate(Screen.QuickMessages)
             },
-            onNavigateToPrompts = {
+            onNavigateToPrompts = { tab ->
                 onDismissAll()
-                navController.navigate(Screen.Prompts)
+                navController.navigate(Screen.Prompts(tab, assistant.id.toString()))
             },
             onNavigateToSkills = {
                 onDismissAll()
@@ -574,6 +469,118 @@ private fun AttachmentTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+// 工作模式加号 sheet 里的 Phone Use 快捷开关（与安全边界一致，仅工作模式暴露）
+@Composable
+private fun PhoneUsePickerListItem(
+    assistant: Assistant,
+    settings: Settings,
+    shapes: ListItemShapes,
+    onUpdateAssistant: (Assistant) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val toaster = LocalToaster.current
+    val navController = LocalNavController.current
+    val phoneUseManager: PhoneUseManager = koinInject()
+    val phoneUseServiceOn = phoneUseManager.controller.collectAsStateWithLifecycle().value != null
+    var phoneUseCheckedInSystem by remember { mutableStateOf(isPhoneUseCheckedInSystem(context)) }
+    var floatingWindowOn by remember(settings) { mutableStateOf(isFloatingChatWindowOn(context, settings)) }
+    LifecycleResumeEffect(settings) {
+        phoneUseCheckedInSystem = isPhoneUseCheckedInSystem(context)
+        floatingWindowOn = isFloatingChatWindowOn(context, settings)
+        onPauseOrDispose {}
+    }
+
+    val phoneUseServiceStopped = !phoneUseServiceOn && phoneUseCheckedInSystem
+    val enabled = LocalToolOption.PhoneUse in assistant.localTools
+
+    val floatingWindowRequiredText =
+        stringResource(R.string.assistant_page_local_tools_phone_use_floating_window_required)
+    val enableServiceText = stringResource(R.string.assistant_page_local_tools_phone_use_enable_service)
+    val restartServiceText = stringResource(R.string.assistant_page_local_tools_phone_use_restart_service)
+
+    fun openFloatingWindowSettings() {
+        toaster.show(message = floatingWindowRequiredText, type = ToastType.Warning)
+        onDismiss()
+        navController.navigate(Screen.SettingPreferencesNotification)
+    }
+
+    fun openAccessibility() {
+        toaster.show(
+            message = if (phoneUseServiceStopped) restartServiceText else enableServiceText,
+            type = ToastType.Warning,
+        )
+        context.openAccessibilitySettings()
+    }
+
+    fun setPhoneUseEnabled(wantEnabled: Boolean) {
+        if (wantEnabled) {
+            if (!isFloatingChatWindowOn(context, settings)) {
+                openFloatingWindowSettings()
+                return
+            }
+            if (!phoneUseServiceOn) {
+                openAccessibility()
+            }
+            onUpdateAssistant(assistant.copy(localTools = assistant.localTools + LocalToolOption.PhoneUse))
+        } else {
+            onUpdateAssistant(assistant.copy(localTools = assistant.localTools - LocalToolOption.PhoneUse))
+        }
+    }
+
+    val missingFloatingWindow = enabled && !floatingWindowOn
+    val missingAccessibility = enabled && floatingWindowOn && !phoneUseServiceOn
+    val hasWarning = missingFloatingWindow || missingAccessibility
+    val supportingText = when {
+        missingFloatingWindow -> floatingWindowRequiredText
+        missingAccessibility -> if (phoneUseServiceStopped) restartServiceText else enableServiceText
+        else -> stringResource(R.string.assistant_page_local_tools_phone_use_desc)
+    }
+
+    SegmentedListItem(
+        onClick = {
+            when {
+                missingFloatingWindow -> openFloatingWindowSettings()
+                missingAccessibility -> openAccessibility()
+                else -> setPhoneUseEnabled(!enabled)
+            }
+        },
+        shapes = shapes,
+        leadingContent = {
+            Icon(
+                imageVector = if (hasWarning) HugeIcons.Alert01 else HugeIcons.Tap01,
+                contentDescription = null,
+                tint = if (hasWarning) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        },
+        // SegmentedListItem 的 supportingContent 只放单个 Text，避免 Compose UI 1.12 测量基线崩溃
+        supportingContent = {
+            Text(
+                text = supportingText,
+                color = if (hasWarning) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Switch(
+                checked = enabled,
+                onCheckedChange = ::setPhoneUseEnabled,
+            )
+        },
+    ) {
+        Text(stringResource(R.string.assistant_page_local_tools_phone_use_title))
     }
 }
 

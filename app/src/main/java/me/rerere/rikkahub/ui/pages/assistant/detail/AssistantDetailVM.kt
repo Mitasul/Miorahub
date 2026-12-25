@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.ai.setPersonalization
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -163,6 +164,23 @@ class AssistantDetailVM(
         }
     }
 
+    fun setPersonalization(enabled: Boolean, approved: Set<String>) {
+        viewModelScope.launch {
+            settingsStore.update { it.setPersonalization(assistantId, enabled, approved) }
+            if (enabled) memoryConsolidationScheduler.resumePending(memoryId)
+        }
+    }
+
+    fun setSystemPrompt(text: String) {
+        viewModelScope.launch {
+            settingsStore.update { latest ->
+                latest.copy(assistants = latest.assistants.map {
+                    if (it.id == assistantId) it.copy(systemPrompt = text) else it
+                })
+            }
+        }
+    }
+
     fun update(assistant: Assistant) {
         viewModelScope.launch {
             var replaced: Assistant? = null
@@ -180,6 +198,9 @@ class AssistantDetailVM(
             replaced?.let { old ->
                 checkAvatarDelete(old = old, new = assistant) // 删除旧头像
                 checkBackgroundDelete(old = old, new = assistant) // 删除旧背景
+                if (assistant.enableMemory && assistant.autoConsolidateMemory && !old.autoConsolidateMemory) {
+                    memoryConsolidationScheduler.resumePending(memoryIdOf(assistant))
+                }
             }
         }
     }

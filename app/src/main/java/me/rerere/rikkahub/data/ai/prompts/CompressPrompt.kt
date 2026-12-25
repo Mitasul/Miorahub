@@ -13,44 +13,24 @@ internal fun buildCompressPrompt(
 ): String = buildString {
     appendLine(
         """
-        Stop the current task and write a structured summary of the conversation so far. The summary will replace the conversation history as the context for continuing it, so anything not in the summary will be lost.
+        Write a short handoff for continuing this conversation. Summarize the history above, including any earlier handoff. The reader may also see newer messages after this summary. Those messages take precedence.
 
-        Do not call any tools. Respond with the summary only, using exactly the following Markdown structure. Omit a section if there is nothing to put in it.
+        Do not call tools, perform tasks, or answer the user directly. Omit hidden reasoning, redundant logs and obsolete requests.
 
-        [Summary of previous conversation]
+        Begin with [Summary of previous conversation]. Write in the conversation's language (fallback: $locale). Use short sections only where useful:
+        - Current user goal and latest corrections, explicit constraints and limits on actions.
+        - Established facts and decisions. Preserve exact names, values, paths and links needed to continue.
+        - Work already completed and what was actually checked. Distinguish successful actions from attempts, failures and unverified claims.
+        - Open questions, pending approvals, remaining work and the next concrete step.
 
-        ## User Goals
-        What the user wants to achieve, including how their requests evolved over the conversation.
-
-        ## Key Context
-        Facts, background, constraints, and preferences the user stated or that were established, including any earlier summary at the start of the conversation.
-
-        ## Decisions and Conclusions
-        Choices that were made, answers that were reached, and the reasons behind them.
-
-        ## Tool Results and Artifacts
-        Important details from tool calls and their results that are needed to continue: file paths, commands, code, data, links, and search findings. Quote exact values instead of describing them.
-
-        ## Errors and Resolutions
-        Problems that came up and how they were resolved, or that they remain unresolved.
-
-        ## Open Items
-        Unfinished tasks, open questions, and anything the user is waiting for.
-
-        ## Current State
-        What was being worked on right before this summary, and the next step if one is clear.
-
-        Requirements:
-        - Keep the section headings as given above, but write the content in the same language as the conversation; if unclear, use $locale
-        - Be specific and concrete; prefer exact names and values over general descriptions
-        - Do not add any explanation or commentary outside the summary
+        Prefer recent, actionable details. For casual chat, a few sentences are enough. Return only the handoff.
         """.trimIndent()
     )
     if (midTurn) {
         appendLine()
         appendLine(
             """
-            This summary is being written in the middle of your work on the user's latest request, because the context is almost full. Right after it you will continue that work with only the summary as context, and the user will not see or answer anything in between. In "Current State", state exactly which steps are already done, which remain, and the very next action to take, so the work resumes without repeating finished steps.
+            The last tool batch has finished but the task is still running. Record its important results, side effects and failures so completed actions are not repeated. State the next safe step.
             """.trimIndent()
         )
     }

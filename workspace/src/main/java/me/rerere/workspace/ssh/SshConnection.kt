@@ -280,7 +280,7 @@ internal class SshConnection private constructor(
                         ?: throw IOException("SSH private key is required for $label")
                     try {
                         jsch.addIdentity(
-                            "rikkahub",
+                            "miorahub",
                             "$privateKey\n".toByteArray(),
                             null,
                             passphrase?.takeIf { it.isNotEmpty() }?.toByteArray(),
@@ -591,7 +591,7 @@ private class TrustedHostKeyRepository(
 
     override fun remove(host: String, type: String, key: ByteArray) = Unit
 
-    override fun getKnownHostsRepositoryID(): String = "rikkahub"
+    override fun getKnownHostsRepositoryID(): String = "miorahub"
 
     override fun getHostKey(): Array<HostKey> = trustedHostKeys(host = "", type = null)
 

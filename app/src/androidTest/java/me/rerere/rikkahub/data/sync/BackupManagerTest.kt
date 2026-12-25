@@ -152,6 +152,62 @@ class BackupManagerTest {
         assertFalse(File(session, "record/out_1.mp4.part").exists())
     }
 
+    @Test fun rikkaImportRebasesSelectedAndHiddenAttachmentsAndCanRestoreLocalFiles() = runBlocking {
+        val original = File(context.filesDir, "upload/图 1.jpg")
+        original.parentFile!!.mkdirs()
+        original.writeText("before")
+        val legacyUri = "file:///data/user/0/me.rerere.rikkahub/files/upload/%E5%9B%BE%201.jpg"
+        val missingUri = "file:///data/user/0/me.rerere.rikkahub/files/upload/missing.pdf"
+        val messages = """[{"parts":[{"text":"$legacyUri"},{"url":"$legacyUri"}]},{"parts":[{"url":"$missingUri"}]}]"""
+        val source = File(directory, "rikka-source")
+        val snapshot = File(directory, "standalone")
+        withRoom(source) { room ->
+            val db = room.openHelper.writableDatabase
+            db.execSQL("INSERT INTO ConversationEntity (id,title,nodes,create_at,update_at,is_pinned) VALUES ('c','demo','[]',1,2,1)")
+            db.execSQL("INSERT INTO message_node VALUES ('n','c',0,?,1)", arrayOf(messages))
+            db.execSQL("INSERT INTO favorites VALUES ('f','node','node:c:n','{}','',NULL,1,2)")
+            db.execSQL("INSERT INTO memory_file VALUES ('a','profile','hello',1)")
+            DatabaseBackup.createSnapshot(db, snapshot)
+        }
+        val archive = File(directory, "rikka.zip")
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            addFile(zip, DatabaseBackup.ARCHIVE_DATABASE, snapshot)
+            zip.putNextEntry(ZipEntry("upload/图 1.jpg"))
+            zip.write("after".toByteArray())
+            zip.closeEntry()
+        }
+        manager.stageRestore(archive, includeDatabase = true, includeFiles = true, keepRecovery = true)
+        assertEquals("before", original.readText())
+        assertTrue(manager.hasRecovery())
+        assertEquals("live", probe(liveDatabase))
+        liveDatabase.close()
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        liveDatabase = AppDatabaseFactory.create(context)
+        manager = BackupManager(context, liveDatabase, GlobalContext.get().get<SettingsStore>(), JsonInstant)
+        val db = liveDatabase.openHelper.readableDatabase
+        db.query("SELECT messages, select_index FROM message_node").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            val expected = messages.replace(
+                "\"url\":\"file:///data/user/0/me.rerere.rikkahub/files/",
+                "\"url\":\"file://${context.filesDir.absolutePath}/",
+            )
+            assertEquals(expected, cursor.getString(0))
+            assertEquals(1, cursor.getInt(1))
+        }
+        db.query("SELECT ref_key FROM favorites").use { assertTrue(it.moveToFirst()); assertEquals("node:c:n", it.getString(0)) }
+        db.query("SELECT content FROM memory_file").use { assertTrue(it.moveToFirst()); assertEquals("hello", it.getString(0)) }
+        assertEquals("after", original.readText())
+        assertEquals(listOf("upload/missing.pdf"), manager.missingAfterImport())
+        manager.restoreRecovery()
+        // This fixture owns the DB and files but shares the instrumentation app's settings.
+        assertTrue(File(context.noBackupFilesDir, "backup-restore/pending/settings.json").delete())
+        liveDatabase.close()
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        liveDatabase = AppDatabaseFactory.create(context)
+        assertEquals("live", probe(liveDatabase))
+        assertEquals("before", original.readText())
+    }
+
     @Test fun unsupportedSchemaIsRejectedBeforePublishing() = runBlocking {
         val future = File(directory, "future")
         withRoom(future) {

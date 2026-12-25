@@ -37,7 +37,7 @@ internal class AgentLoop(
 
     init {
         val last = request.messages.lastOrNull()
-        if (last?.role == MessageRole.ASSISTANT) {
+        if (request.continueLastAssistant && last?.role == MessageRole.ASSISTANT) {
             history = request.messages.dropLast(1)
             message = last
         } else {
@@ -101,7 +101,13 @@ internal class AgentLoop(
         } else {
             generate(step.messages, params, base)
         }
-        update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
+        val completed = hooks.finishStep(generated, newPartsFrom = base.parts.size)
+        update(
+            completed.copy(
+                finishedAt = now(),
+                usageCheckpointId = step.messages.lastOrNull { it.isContextCheckpoint }?.id,
+            )
+        )
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮

@@ -8,16 +8,22 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.ai.tools.WORKSPACE_YOLO_KEY
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.ProjectPaths
 import me.rerere.rikkahub.data.model.SshJumpHostDraft
 import me.rerere.rikkahub.data.model.SshJumpHostSettings
 import me.rerere.rikkahub.data.model.SshWorkspaceDraft
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.model.normalizeStorageMountPath
+import me.rerere.rikkahub.data.model.relativeHtmlPath
+import me.rerere.rikkahub.data.model.relativeProjectFolder
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.SecretCipher
 import me.rerere.workspace.RootfsInstallProgress
@@ -25,6 +31,7 @@ import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceBackend
 import me.rerere.workspace.WorkspaceBackgroundCommand
 import me.rerere.workspace.WorkspaceCommandResult
+import me.rerere.workspace.WorkspaceConfig
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
@@ -43,6 +50,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.util.ConcurrentModificationException
 import kotlin.uuid.Uuid
 
 class WorkspaceRepository(
@@ -52,6 +61,199 @@ class WorkspaceRepository(
     private val settingsStore: SettingsStore,
     private val sshPool: SshConnectionPool,
 ) {
+    private val projectLock = Mutex()
+
+    suspend fun createLocalProject(name: String): WorkspaceEntity = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            var candidate = name
+            var number = 2
+            while (isNameTaken(candidate, null)) candidate = "$name ${number++}"
+            create(candidate)
+        }
+    }
+
+    private suspend fun nativeProject(id: String): File {
+        val workspace = requireNotNull(dao.getById(id))
+        check(!workspace.isSsh() && workspace.shellStatus != WorkspaceShellStatus.FILES_MISSING.name)
+        return manager.filesDir(workspace.root)
+    }
+
+    suspend fun projectFiles(id: String, path: String): List<WorkspaceFileEntry> = withContext(Dispatchers.IO) {
+        val root = nativeProject(id)
+        if (path.isNotEmpty()) ProjectPaths.check(root, path)
+        listFiles(id, WorkspaceStorageArea.FILES, path).filter { entry ->
+            ProjectPaths.allowed(entry.name) && !Files.isSymbolicLink(File(root, entry.path).toPath())
+        }
+    }
+
+    suspend fun projectText(id: String, path: String): String = withContext(Dispatchers.IO) {
+        ProjectPaths.check(nativeProject(id), path)
+        readText(id, path)
+    }
+
+    suspend fun createProjectFile(id: String, path: String, text: String): WorkspaceFileEntry =
+        writeProjectFile(id, path, text, overwrite = false)
+
+    suspend fun writeProjectFile(
+        id: String,
+        path: String,
+        text: String,
+        overwrite: Boolean = true,
+        expectedText: String? = null,
+    ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            val root = nativeProject(id)
+            ProjectPaths.check(root, path)
+            val bytes = text.toByteArray()
+            require(bytes.size <= WorkspaceConfig().maxWriteBytes) { "File exceeds the write limit" }
+            if (!overwrite) {
+                return@withLock importFile(
+                    id, WorkspaceStorageArea.FILES, path.substringBeforeLast('/', ""),
+                    path.substringAfterLast('/'), bytes.inputStream(),
+                )
+            }
+            withBackend(id) { backend ->
+                val file = File(root, path)
+                if (expectedText != null && (!file.isFile || backend.readText(path) != expectedText)) {
+                    throw ConcurrentModificationException()
+                }
+                if (file.isFile && path.substringAfterLast('.', "").lowercase() in setOf("htm", "html")) {
+                    backend.keepPrevious(path, file.inputStream())
+                }
+                backend.writeText(path, text, overwrite = true)
+            }
+        }
+    }
+
+    suspend fun createProjectDirectory(id: String, path: String): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            val root = nativeProject(id)
+            ProjectPaths.check(root, path)
+            val dir = File(root, path)
+            check(dir.isDirectory || dir.mkdirs()) { "Failed to create directory: $path" }
+            WorkspaceFileEntry(
+                path = path,
+                name = dir.name,
+                isDirectory = true,
+                sizeBytes = 0L,
+                updatedAt = dir.lastModified(),
+            )
+        }
+    }
+
+    suspend fun moveProjectFile(
+        id: String,
+        source: String,
+        target: String,
+        overwrite: Boolean = true,
+    ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            val root = nativeProject(id)
+            ProjectPaths.check(root, source)
+            ProjectPaths.check(root, target)
+            moveFile(id, WorkspaceStorageArea.FILES, source, target, overwrite)
+        }
+    }
+
+    suspend fun deleteProjectFile(
+        id: String,
+        path: String,
+        recursive: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            val root = nativeProject(id)
+            ProjectPaths.check(root, path)
+            deleteFile(id, WorkspaceStorageArea.FILES, path, recursive)
+        }
+    }
+
+    data class ProjectSearchMatch(
+        val path: String,
+        val line: Int,
+        val text: String,
+    )
+
+    suspend fun searchProjectFiles(
+        id: String,
+        folder: String,
+        query: String,
+        useRegex: Boolean = false,
+        caseSensitive: Boolean = false,
+        limit: Int = 50,
+    ): List<ProjectSearchMatch> = withContext(Dispatchers.IO) {
+        require(query.isNotBlank()) { "query must not be blank" }
+        val root = nativeProject(id)
+        if (folder.isNotEmpty()) ProjectPaths.check(root, folder)
+        val baseDir = if (folder.isEmpty()) root else File(root, folder)
+        if (!baseDir.exists()) return@withContext emptyList()
+        val maxResults = limit.coerceIn(1, 200)
+        val regex = if (useRegex) {
+            Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
+        } else null
+        val matches = mutableListOf<ProjectSearchMatch>()
+        val tree = baseDir.walkTopDown()
+            .onEnter { dir ->
+                dir == root || (ProjectPaths.allowed(dir.name) && !Files.isSymbolicLink(dir.toPath()))
+            }
+        for (file in tree) {
+            if (matches.size >= maxResults) break
+            if (!file.isFile || Files.isSymbolicLink(file.toPath())) continue
+            if (!ProjectPaths.allowed(file.name) || file.length() > 1024 * 1024) continue
+            val relative = file.relativeTo(root).invariantSeparatorsPath
+            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            if ('\u0000' in content) continue
+            content.lineSequence().forEachIndexed { index, line ->
+                if (matches.size >= maxResults) return@forEachIndexed
+                val hit = if (regex != null) {
+                    regex.containsMatchIn(line)
+                } else {
+                    line.contains(query, ignoreCase = !caseSensitive)
+                }
+                if (hit) {
+                    matches += ProjectSearchMatch(
+                        path = relative,
+                        line = index + 1,
+                        text = line.trim().take(240),
+                    )
+                }
+            }
+        }
+        matches
+    }
+
+    suspend fun saveEditorText(
+        id: String,
+        path: String,
+        original: String,
+        text: String,
+    ): String? = projectLock.withLock {
+        withBackend(id) { backend ->
+            require(text.toByteArray().size <= WorkspaceConfig().maxReadBytes) { "File exceeds the preview limit" }
+            if (backend.readText(path) != original) throw ConcurrentModificationException()
+            if (text == original) return@withBackend null
+            val previous = if (path.substringAfterLast('.').lowercase() in setOf("htm", "html")) {
+                backend.keepPrevious(path, original.byteInputStream())
+            } else {
+                null
+            }
+            backend.writeText(path, text, overwrite = true)
+            previous?.name
+        }
+    }
+
+    private fun WorkspaceBackend.keepPrevious(path: String, previous: InputStream) = previous.use {
+        importFile(WorkspaceStorageArea.FILES, path.substringBeforeLast('/', ""), path.substringAfterLast('/'), it)
+    }
+
+    suspend fun saveHtml(id: String, cwd: String?, html: String): WorkspaceFileEntry = projectLock.withLock {
+        withBackend(id) { backend ->
+            val folder = requireNotNull(relativeProjectFolder(backend.layout.workspaceDir, cwd))
+            val bytes = html.toByteArray()
+            require(bytes.size <= WorkspaceConfig().maxReadBytes) { "HTML exceeds the preview limit" }
+            backend.importFile(WorkspaceStorageArea.FILES, folder, "index.html", bytes.inputStream())
+        }
+    }
+
     fun listFlow(): Flow<List<WorkspaceEntity>> = dao.listFlow()
 
     suspend fun checkIntegrity() = withContext(Dispatchers.IO) {
@@ -59,17 +261,16 @@ class WorkspaceRepository(
         for (workspace in workspaces) {
             // 文件不在本机的工作区 (如远程) 没有本地目录和 Rootfs
             if (!workspace.capabilities().localFiles) continue
-            val dir = manager.workspaceDir(workspace.root)
-            if (!dir.exists()) {
-                // 目录缺失时不删除记录(例如恢复备份后工作区文件未随数据库一起恢复),
-                // 仅标记为 BROKEN 以保留记录与助手绑定, 避免误删用户工作区
-                Log.w(TAG, "Workspace directory missing, marking as broken: id=${workspace.id}, root=${workspace.root}")
-                if (workspace.shellStatus != WorkspaceShellStatus.BROKEN.name) {
-                    updateShellState(workspace.id, WorkspaceShellStatus.BROKEN.name)
+            if (!manager.filesDir(workspace.root).isDirectory) {
+                if (workspace.shellStatus != WorkspaceShellStatus.FILES_MISSING.name) {
+                    updateShellState(workspace.id, WorkspaceShellStatus.FILES_MISSING.name)
                 }
                 continue
             }
             val statusName = workspace.shellStatus
+            if (statusName == WorkspaceShellStatus.FILES_MISSING.name) {
+                updateShellState(workspace.id, WorkspaceShellStatus.DISABLED.name)
+            }
             if ((statusName == WorkspaceShellStatus.READY.name || statusName == WorkspaceShellStatus.INSTALLING.name) &&
                 !manager.hasRootfs(workspace.root)
             ) {
@@ -97,6 +298,7 @@ class WorkspaceRepository(
             lastAccessAt = null,
         )
         manager.ensureWorkspace(workspace.root)
+        check(manager.filesDir(workspace.root).isDirectory)
         dao.upsert(workspace)
         return workspace
     }
@@ -192,6 +394,9 @@ class WorkspaceRepository(
         )
     }
 
+    suspend fun setWorkspaceYolo(id: String, enabled: Boolean): Boolean =
+        setToolApproval(id, WORKSPACE_YOLO_KEY, enabled)
+
     suspend fun setToolApproval(id: String, toolName: String, needsApproval: Boolean): Boolean {
         val workspace = dao.getById(id) ?: return false
         val overrides = workspace.toolApprovalOverrides() + (toolName to needsApproval)
@@ -204,6 +409,26 @@ class WorkspaceRepository(
         return true
     }
 
+    suspend fun reconnectFiles(id: String, copy: suspend (File) -> Unit) = withContext(Dispatchers.IO) {
+        projectLock.withLock {
+            val workspace = requireNotNull(dao.getById(id))
+            require(!workspace.isSsh())
+            val target = manager.filesDir(workspace.root)
+            val parent = requireNotNull(target.parentFile)
+            check(!target.exists() && (parent.isDirectory || parent.mkdirs()))
+            val staged = Files.createTempDirectory(parent.toPath(), ".import-").toFile()
+            try {
+                copy(staged)
+                currentCoroutineContext().ensureActive()
+                require(staged.walkTopDown().any { it.isFile }) { "No project files found" }
+                check(!target.exists() && staged.renameTo(target))
+                updateShellState(workspace.id, WorkspaceShellStatus.DISABLED.name)
+            } finally {
+                if (staged.isDirectory) staged.deleteRecursively()
+            }
+        }
+    }
+
     suspend fun installRootfs(
         id: String,
         url: String,
@@ -211,6 +436,7 @@ class WorkspaceRepository(
     ): Boolean {
         val workspace = dao.getById(id) ?: return false
         require(workspace.capabilities().rootfs) { "Rootfs is not available for ${workspace.type} workspaces" }
+        check(manager.filesDir(workspace.root).isDirectory) { "Workspace files are missing" }
         updateShellState(workspace, WorkspaceShellStatus.INSTALLING.name)
         try {
             // runInterruptible 让协程取消转成线程中断, 打断 install 内阻塞的下载/解压循环
@@ -300,6 +526,12 @@ class WorkspaceRepository(
         inputStream: InputStream,
     ): WorkspaceFileEntry = withBackend(id) { it.importFile(area, destinationPath, fileName, inputStream) }
 
+    suspend fun createDirectory(
+        id: String,
+        area: WorkspaceStorageArea,
+        path: String,
+    ): WorkspaceFileEntry = withBackend(id) { it.createDirectory(area, path) }
+
     /** 宿主机上可直接访问的文件; 没有本地落点的工作区返回 null */
     suspend fun resolveFile(
         id: String,
@@ -340,8 +572,25 @@ class WorkspaceRepository(
         path: String,
         text: String,
         overwrite: Boolean,
+        expectedText: String? = null,
     ): WorkspaceFileEntry {
         val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+        val relative = relativeHtmlPath(workspace.workspaceDir(), path)
+        if (!workspace.isSsh() && relative != null) {
+            return projectLock.withLock {
+                withContext(Dispatchers.IO) {
+                    val root = manager.filesDir(workspace.root)
+                    ProjectPaths.check(root, relative)
+                    val backend = backendOf(workspace)
+                    val file = File(root, relative)
+                    if (expectedText != null && (!file.isFile || backend.readText(relative) != expectedText)) {
+                        throw ConcurrentModificationException()
+                    }
+                    if (overwrite && file.isFile) backend.keepPrevious(relative, file.inputStream())
+                    backend.writeText(relative, text, overwrite).copy(path = path)
+                }
+            }
+        }
         return runInterruptible(Dispatchers.IO) {
             backendOf(workspace).writeAbsoluteText(path, text, overwrite)
         }
@@ -423,6 +672,7 @@ class WorkspaceRepository(
             val settings = workspace.sshSettings() ?: error("SSH workspace config is missing: ${workspace.id}")
             SshWorkspaceBackend(sshPool, workspace.id, settings.toConnectionConfig())
         } else {
+            check(manager.filesDir(workspace.root).isDirectory) { "Workspace files are missing" }
             manager.backend(workspace.root, workspace.shellCompatibilityMode, workspace.extraBindMounts())
         }
 

@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -43,6 +42,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.WorkDocument
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
@@ -60,7 +60,7 @@ import me.rerere.rikkahub.ui.hooks.readStringPreference
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
-import me.rerere.rikkahub.web.ApiException
+import me.rerere.rikkahub.service.ChatSelectionException
 import java.util.Locale
 import kotlin.uuid.Uuid
 
@@ -108,6 +108,10 @@ class ChatVM(
         chatService
             .getActivityFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val autoCompressing = chatService.getAutoCompressionFlow(_conversationId)
+
+    fun stopAutoCompression() = chatService.stopAutoCompression(_conversationId)
 
     val processingStatus: StateFlow<String?> =
         chatService
@@ -309,6 +313,12 @@ class ChatVM(
         }
     }
 
+    fun setPromptPreset(id: Uuid?) {
+        viewModelScope.launch {
+            chatService.updateChatAssistant(_conversationId) { it.copy(promptPresetId = id) }
+        }
+    }
+
     // 新会话开始前归入抽屉里选中的文件夹
     suspend fun updateDraftFolder(folderId: Uuid?) {
         chatService.updateDraftConversationFolder(_conversationId, folderId)
@@ -491,7 +501,7 @@ class ChatVM(
         viewModelScope.launch {
             try {
                 chatService.selectMessageNode(_conversationId, nodeId, selectIndex)
-            } catch (e: ApiException) {
+            } catch (e: ChatSelectionException) {
                 // 界面上的分支已经过时（比如刚被清理掉），切换不了就算了
                 Log.w(TAG, "selectMessageNode: ${e.message}")
             }
@@ -503,6 +513,12 @@ class ChatVM(
             chatService.updateConversationSystemPrompt(_conversationId, systemPrompt)
         }
     }
+
+    suspend fun setWorkMode(workspaceId: Uuid?) = chatService.setWorkMode(_conversationId, workspaceId)
+
+    suspend fun setMemoryExclusion(excluded: Boolean) = chatService.setMemoryExclusion(_conversationId, excluded)
+
+    suspend fun recordDocument(document: WorkDocument) = chatService.recordDocument(_conversationId, document)
 
     fun updateWorkspaceCwd(workspaceCwd: String?) {
         viewModelScope.launch {

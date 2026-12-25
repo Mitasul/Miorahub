@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.WorkTarget
 import me.rerere.rikkahub.data.model.localFileUrls
 import kotlin.uuid.Uuid
 
@@ -22,6 +23,7 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    val target: WorkTarget? = null,
 ) : InboxItem
 
 /**
@@ -32,6 +34,7 @@ data class QueuedNotice(
     override val id: Uuid = Uuid.random(),
     val key: String,
     val notice: UIMessagePart.Notice,
+    val workspaceId: String? = null,
 ) : InboxItem
 
 data class InboxState(
@@ -47,7 +50,7 @@ sealed interface InboxTurn {
     /** 发送这条用户输入；要回复时等待中的通知存成它之前的节点 */
     data class Message(val message: QueuedMessage) : InboxTurn
 
-    /** 只有通知在等，单独开一轮；通知在开始时用 [ConversationInbox.takeNotices] 取 */
+    /** 只有通知在等，单独开一轮；通知在开始时用 [ConversationInbox.takeNoticesFor] 取 */
     data object Notices : InboxTurn
 }
 
@@ -75,7 +78,12 @@ class ConversationInbox {
     val state = mutableState.asStateFlow()
 
     @Synchronized
-    fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null) {
+    fun enqueue(
+        parts: List<UIMessagePart>,
+        answer: Boolean = true,
+        reply: CompletableDeferred<String?>? = null,
+        target: WorkTarget? = null,
+    ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
             return
@@ -85,20 +93,23 @@ class ConversationInbox {
                 parts = parts.toList(),
                 answer = answer,
                 reply = reply,
+                target = target,
             ),
         )
     }
 
     /** 放入一条通知；同一来源已有没发出的通知时原地替换 */
     @Synchronized
-    fun post(key: String, notice: UIMessagePart.Notice) {
+    fun post(key: String, notice: UIMessagePart.Notice, workspaceId: String? = null) {
         val items = state.value.items
         val index = items.indexOfFirst { it is QueuedNotice && it.key == key }
         mutableState.value = state.value.copy(
             items = if (index == -1) {
-                items + QueuedNotice(key = key, notice = notice)
+                items + QueuedNotice(key = key, notice = notice, workspaceId = workspaceId)
             } else {
-                items.toMutableList().apply { set(index, (get(index) as QueuedNotice).copy(notice = notice)) }
+                items.toMutableList().apply {
+                    set(index, (get(index) as QueuedNotice).copy(notice = notice, workspaceId = workspaceId))
+                }
             },
         )
     }
@@ -127,14 +138,25 @@ class ConversationInbox {
         return InboxTurn.Notices.takeIf { current.notices.isNotEmpty() }
     }
 
-    /** 取出全部通知，按放入顺序；不受暂停影响 */
     @Synchronized
-    fun takeNotices(): List<UIMessagePart.Notice> {
+    fun clearNotices() {
+        mutableState.value = state.value.copy(items = state.value.messages)
+    }
+
+    @Synchronized
+    fun takeNoticesFor(target: WorkTarget?, discardUnrelated: Boolean = false): List<UIMessagePart.Notice> {
         val current = state.value
-        val notices = current.notices
-        if (notices.isEmpty()) return emptyList()
-        mutableState.value = current.copy(items = current.items.filterNot { it is QueuedNotice })
-        return notices.map { it.notice }
+        if (current.notices.isEmpty()) return emptyList()
+        val workspaceId = target?.workspaceId?.toString()
+        val selected = mutableListOf<UIMessagePart.Notice>()
+        val remaining = current.items.filterNot { item ->
+            if (item !is QueuedNotice) return@filterNot false
+            val matches = item.workspaceId == null || item.workspaceId == workspaceId
+            if (matches) selected += item.notice
+            matches || discardUnrelated
+        }
+        mutableState.value = current.copy(items = remaining)
+        return selected
     }
 
     @Synchronized

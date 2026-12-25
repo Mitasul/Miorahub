@@ -76,6 +76,13 @@ object SettingsJsonMigrator {
                 root["providers"] = JsonArray(providers.map(::migrateProviderQuotaQuery))
             }
 
+            // V6: 移除旧版 RikkaHub 搜索服务条目，保证旧备份顺利导入
+            (root["searchServices"] as? JsonArray)?.let { services ->
+                root["searchServices"] = JsonArray(
+                    services.filterNot { (it as? JsonObject)?.get("type")?.toString()?.trim('"') == "rikkahub" }
+                )
+            }
+
             JsonInstant.encodeToString(JsonObject(root))
         }.onFailure {
             Log.e(TAG, "migrate: Failed to migrate settings JSON, using original", it)

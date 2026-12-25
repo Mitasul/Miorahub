@@ -2,8 +2,11 @@ package me.rerere.rikkahub.data.datastore
 
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.search.SearchServiceOptions
 import kotlin.reflect.KProperty1
 import kotlin.uuid.Uuid
 
@@ -118,6 +121,7 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
         // 自动压缩
         plain(ENABLE_AUTO_COMPRESS, Settings::enableAutoCompress) { copy(enableAutoCompress = it) },
+        plain(AUTO_COMPRESS_AT_K, Settings::autoCompressAtK) { copy(autoCompressAtK = it) },
         plain(AUTO_COMPRESS_THRESHOLD, Settings::autoCompressThreshold) { copy(autoCompressThreshold = it) },
 
         // 提供商
@@ -125,11 +129,23 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
         // 助手
         uuid(SELECT_ASSISTANT, Settings::assistantId) { copy(assistantId = it) },
+        json(PERSONALIZATION_ENDPOINTS, Settings::personalizationEndpoints) { copy(personalizationEndpoints = it) },
         json(ASSISTANTS, Settings::assistants) { copy(assistants = it) },
         json(ASSISTANT_TAGS, Settings::assistantTags) { copy(assistantTags = it) },
 
         // 搜索
-        json(SEARCH_SERVICES, Settings::searchServices) { copy(searchServices = it) },
+        SettingsField(
+            SEARCH_SERVICES,
+            Settings::searchServices,
+            { copy(searchServices = it) },
+            encode = { JsonInstant.encodeToString(it) },
+            decode = { raw ->
+                val cleaned = (runCatching { JsonInstant.parseToJsonElement(raw) }.getOrNull() as? JsonArray)
+                    ?.filterNot { (it as? JsonObject)?.get("type")?.toString()?.trim('"') == "rikkahub" }
+                    ?.let { JsonInstant.encodeToString(JsonArray(it)) } ?: raw
+                JsonInstant.decodeFromString<List<SearchServiceOptions>>(cleaned)
+            },
+        ),
         json(SEARCH_COMMON, Settings::searchCommonOptions) { copy(searchCommonOptions = it) },
         plain(SEARCH_SELECTED, Settings::searchServiceSelected) { copy(searchServiceSelected = it) },
 
@@ -171,6 +187,7 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
         // 提示词注入
         json(MODE_INJECTIONS, Settings::modeInjections) { copy(modeInjections = it) },
+        json(PROMPT_PRESETS, Settings::promptPresets) { copy(promptPresets = it) },
         json(LOREBOOKS, Settings::lorebooks) { copy(lorebooks = it) },
         json(QUICK_MESSAGES, Settings::quickMessages) { copy(quickMessages = it) },
 

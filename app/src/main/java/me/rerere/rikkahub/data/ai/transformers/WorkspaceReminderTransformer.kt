@@ -6,6 +6,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.relativeProjectFolder
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
@@ -35,8 +36,11 @@ class WorkspaceReminderTransformer(
     ): List<UIMessage> {
         val workspaceId = ctx.assistant.workspaceId?.toString() ?: return messages
         val workspace = workspaceRepository.getById(workspaceId) ?: return messages
-        // 与 ChatToolFactory.createWorkspaceToolsIfReady 保持一致: 仅在 shell 就绪时注入
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) return messages
+        if (workspace.shellStatus == WorkspaceShellStatus.FILES_MISSING.name) return messages
+        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
+            if (workspace.isSsh()) return messages
+            return messages.withPrompt(buildLocalProjectPrompt(workspace, ctx.workspaceCwd))
+        }
         val layout = workspaceRepository.layout(workspaceId) ?: return messages
 
         val prompt = if (workspace.isSsh()) {
@@ -70,6 +74,46 @@ class WorkspaceReminderTransformer(
             }
         } else {
             listOf(UIMessage.system(prompt).copy(isSynthetic = true)) + this
+        }
+    }
+
+    private suspend fun buildLocalProjectPrompt(workspace: WorkspaceEntity, cwd: String?): String {
+        val currentDir = cwd?.takeIf { it.isNotBlank() } ?: "/workspace"
+        val relativeFolder = relativeProjectFolder(workspace.workspaceDir(), cwd).orEmpty()
+        val entries = runCatching { workspaceRepository.projectFiles(workspace.id, relativeFolder).take(40) }
+            .getOrDefault(emptyList())
+        val agentPaths = linkedSetOf("AGENTS.md").apply {
+            if (relativeFolder.isNotEmpty()) add("$relativeFolder/AGENTS.md")
+        }
+        val instructions = agentPaths.mapNotNull { relPath ->
+            runCatching { workspaceRepository.projectText(workspace.id, relPath) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() && it.length <= MAX_AGENTS_BYTES }
+                ?.let { "/workspace/$relPath" to it }
+        }
+        return buildString {
+            appendLine("<workspace>")
+            appendLine("You are working in a local Android project workspace named \"${workspace.name}\" mounted at `/workspace` (no Linux shell installed).")
+            appendLine("- Current directory: `$currentDir`.")
+            appendLine("- Available tools: `workspace_list_files`, `workspace_search_files`, `workspace_read_file`, `workspace_write_file`, `workspace_edit_file`, `workspace_mkdir`, `workspace_move_file`, `workspace_delete_file`.")
+            appendLine("- Multi-file web apps (`index.html` + relative `.css`, `.js`, `.json`, `.svg`/image files) inside `/workspace` render directly in the built-in live preview. Prefer `workspace_edit_file` for targeted updates.")
+            appendLine("- If tools are unavailable for the current model, return complete HTML in an `html` code block for manual saving.")
+            if (entries.isNotEmpty()) {
+                appendLine("- Files currently in `$currentDir`: ${entries.joinToString(", ") { if (it.isDirectory) "${it.name}/" else it.name }}")
+            }
+            append("</workspace>")
+            if (instructions.isNotEmpty()) {
+                appendLine()
+                appendLine()
+                appendLine("<workspace_instructions>")
+                appendLine("Follow the AGENTS.md instructions below.")
+                instructions.forEach { (path, content) ->
+                    appendLine()
+                    appendLine("AGENTS.md source: $path")
+                    appendLine(content)
+                }
+                append("</workspace_instructions>")
+            }
         }
     }
 
@@ -241,10 +285,10 @@ private fun buildWorkspacePrompt(
         storageMounts.forEach { mount ->
             appendLine("  - `${mount.path}`")
         }
-        // 实测: 共享存储 (FUSE) 拒绝建软链接; PRoot 的 link2symlink 模拟硬链接时会先把原文件改名成 .l2s.*,
-        // 建软链接失败后不回滚, 原文件名就消失了
+        // 实测: 共享存储 (FUSE) 拒绝建软链接, PRoot 的 link2symlink 用软链接模拟硬链接, 所以两种链接都会失败;
+        // git 建硬链接失败后会改用重命名, 可以正常提交
         appendLine(
-            "  These directories are on Android shared storage, which supports neither symbolic nor hard links. Never run `ln` there: a failed hard link renames the original file to a hidden `.l2s.*` file. Tools that create links (such as git, which hard-links object files, or package managers) can break there, so run them in `/workspace` and copy the results back."
+            "  These directories are on Android shared storage, which supports neither symbolic nor hard links. `ln` fails there with a permission error. Tools that rely on links (such as package managers that create symlinks) can break there, so run them in `/workspace` and copy the results back."
         )
     }
     if (!cwd.isNullOrBlank()) {

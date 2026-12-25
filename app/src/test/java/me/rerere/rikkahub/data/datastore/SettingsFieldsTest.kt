@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
+import me.rerere.rikkahub.data.model.PromptPreset
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.sync.s3.S3Config
@@ -25,6 +26,37 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class SettingsFieldsTest {
+    @Test
+    fun `legacy compression ratios round trip but never change the fixed K setting`() {
+        val old = mutablePreferencesOf(
+            SettingsStore.AUTO_COMPRESS_THRESHOLD to 0.55f,
+            SettingsStore.ENABLE_AUTO_COMPRESS to false,
+        )
+        val imported = old.toSettings().normalized()
+        assertEquals(64, imported.autoCompressAtK)
+        assertEquals(null, imported.autoCompressAtTokens)
+        val enabled = imported.copy(enableAutoCompress = true, autoCompressAtK = 37)
+        old.putSettings(enabled, persisted = imported)
+        assertEquals(37_000, old.toSettings().autoCompressAtTokens)
+        assertEquals(0.55f, old[SettingsStore.AUTO_COMPRESS_THRESHOLD])
+    }
+
+    @Test
+    fun `invalid K values cannot overflow or trigger on empty usage`() {
+        assertEquals(1_000, Settings(autoCompressAtK = 0).normalized().autoCompressAtTokens)
+        assertEquals(2_147_483_000, Settings(autoCompressAtK = Int.MAX_VALUE).normalized().autoCompressAtTokens)
+    }
+
+    @Test
+    fun s3BackupLocationsSurviveBothRikkaHubFormats() {
+        val legacy = kotlinx.serialization.json.Json.decodeFromString<S3Config>("""{"bucket":"home"}""")
+        assertEquals("rikkahub_backups/", legacy.backupPrefix())
+        val custom = kotlinx.serialization.json.Json.decodeFromString<S3Config>("""{"bucket":"home","path":"/phone/archives/"}""")
+        assertEquals("phone/archives/", custom.backupPrefix())
+        assertEquals("", custom.copy(path = "/").backupPrefix())
+        assertEquals(legacy.bucketUrl(), custom.bucketUrl())
+    }
+
     @OptIn(ExperimentalSerializationApi::class)
     @Test
     fun `every settings property has exactly one field`() {
@@ -57,6 +89,7 @@ class SettingsFieldsTest {
         assertEquals(9090, stored["web_server_port"])
         assertEquals(1.5f, stored["default_tts_playback_speed"])
         assertEquals(0.9f, stored["auto_compress_threshold"])
+        assertEquals(37, stored["auto_compress_at_k"])
         assertEquals("title", stored["title_prompt"])
         assertEquals("00000000-0000-0000-0000-000000000001", stored["chat_model"])
         assertEquals("LOW", stored["fast_model_reasoning_level"])
@@ -138,9 +171,11 @@ private val SAMPLE = Settings(
     ocrModelId = id(5),
     ocrPrompt = "ocr",
     enableAutoCompress = false,
+    autoCompressAtK = 37,
     autoCompressThreshold = 0.9f,
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
+    personalizationEndpoints = setOf("https://example.com/v1/responses"),
     assistants = listOf(Assistant(id = id(20), name = "Assistant")),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
@@ -151,7 +186,7 @@ private val SAMPLE = Settings(
     searchServiceSelected = 1,
     mcpServers = listOf(McpServerConfig.SseTransportServer(id = id(8), url = "https://example.com/sse")),
     webDavConfig = WebDavConfig(url = "https://dav.example.com"),
-    s3Config = S3Config(bucket = "backup"),
+    s3Config = S3Config(bucket = "backup", path = "phone/archives"),
     uploadS3Config = S3Config(bucket = "upload"),
     mediaGenerationProviders = listOf(MediaGenerationProviderSetting.OpenAI(id = id(9))),
     ttsProviders = DEFAULT_TTS_PROVIDERS + TTSProviderSetting.OpenAI(id = id(23), name = "TTS"),
@@ -160,6 +195,7 @@ private val SAMPLE = Settings(
     asrProviders = listOf(ASRProviderSetting.OpenAIRealtime(id = id(11))),
     selectedASRProviderId = id(11),
     modeInjections = listOf(PromptInjection.ModeInjection(id = id(14), name = "mode")),
+    promptPresets = listOf(PromptPreset(id = id(15), name = "writing")),
     lorebooks = listOf(Lorebook(id = id(12), name = "lorebook")),
     quickMessages = listOf(QuickMessage(id = id(13), title = "hi")),
     webServerEnabled = true,
@@ -196,8 +232,10 @@ private val STORED_KEYS = setOf(
     "ocr_model",
     "ocr_prompt",
     "enable_auto_compress",
+    "auto_compress_at_k",
     "auto_compress_threshold",
     "providers",
+    "personalization_endpoints",
     "select_assistant",
     "assistants",
     "assistant_tags",
@@ -220,6 +258,7 @@ private val STORED_KEYS = setOf(
     "web_server_access_password",
     "web_server_localhost_only",
     "mode_injections",
+    "prompt_presets",
     "lorebooks",
     "quick_messages",
     "backup_reminder_config",

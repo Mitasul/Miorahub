@@ -160,10 +160,16 @@ data class MessageNode(
  * 之后又插入了压缩检查点的话，记录的占用已经过时，同样返回 null。
  */
 fun Conversation.lastContextTokens(): Int? {
-    val messages = currentMessages
-    val message = messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
-    val checkpoint = messages.lastOrNull { it.isContextCheckpoint }
-    if (checkpoint != null && checkpoint.createdAt > message.createdAt) return null
+    val replyIndex = messageNodes.indexOfLast { it.currentMessage.role == MessageRole.ASSISTANT }
+    if (replyIndex < 0) return null
+    val message = messageNodes[replyIndex].currentMessage
+    val checkpointIndex = messageNodes.indexOfLast { it.currentMessage.isContextCheckpoint }
+    // 后台生成的摘要可以插在保留的回复之前，那些回复的用量仍然包含压缩前的历史。
+    if (checkpointIndex >= replyIndex) return null
+    val checkpoint = messageNodes.getOrNull(checkpointIndex)?.currentMessage
+    if (message.usageCheckpointId != null) {
+        if (message.usageCheckpointId != checkpoint?.id) return null
+    } else if (checkpoint != null && checkpoint.createdAt >= message.createdAt) return null
     return message.contextTokens()
 }
 

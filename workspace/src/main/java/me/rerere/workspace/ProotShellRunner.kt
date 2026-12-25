@@ -123,7 +123,7 @@ class ProotShellRunner(
             "-l",
             "-c",
             script,
-            "rikkahub",
+            "miorahub",
             context.prootCwd(),
             context.command,
         )

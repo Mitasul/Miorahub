@@ -129,10 +129,12 @@ class SettingsStore internal constructor(
 
         // 自动压缩
         val ENABLE_AUTO_COMPRESS = booleanPreferencesKey("enable_auto_compress")
+        val AUTO_COMPRESS_AT_K = intPreferencesKey("auto_compress_at_k")
         val AUTO_COMPRESS_THRESHOLD = floatPreferencesKey("auto_compress_threshold")
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val PERSONALIZATION_ENDPOINTS = stringPreferencesKey("personalization_endpoints")
 
         // 助手
         val SELECT_ASSISTANT = stringPreferencesKey("select_assistant")
@@ -175,6 +177,7 @@ class SettingsStore internal constructor(
 
         // 提示词注入
         val MODE_INJECTIONS = stringPreferencesKey("mode_injections")
+        val PROMPT_PRESETS = stringPreferencesKey("prompt_presets")
         val LOREBOOKS = stringPreferencesKey("lorebooks")
         val QUICK_MESSAGES = stringPreferencesKey("quick_messages")
 

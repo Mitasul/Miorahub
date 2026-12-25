@@ -26,8 +26,8 @@ android {
         applicationId = "com.mitasul.miorahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 203
-        versionName = "3.4.0"
+        versionCode = 204
+        versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -324,9 +324,6 @@ dependencies {
     // mcp
     implementation(libs.modelcontextprotocol.kotlin.sdk)
 
-    // jmDNS (mDNS/Bonjour for .local hostname)
-    implementation(libs.jmdns)
-
     // SLF4J Android binding — routes Ktor/SLF4J logs to logcat
     implementation(libs.slf4j.api)
     implementation(libs.slf4j.android)
@@ -336,7 +333,6 @@ dependencies {
 
     // modules
     implementation(project(":ai"))
-    implementation(project(":web"))
     implementation(project(":document"))
     implementation(project(":search"))
     implementation(project(":speech"))

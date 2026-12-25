@@ -36,6 +36,8 @@ data class UIMessage(
     val translation: String? = null,
     // 压缩检查点：此消息是它之前全部历史的摘要，组装请求时从最后一个检查点开始取
     val isContextCheckpoint: Boolean = false,
+    // 本次用量对应的摘要。异步压缩可能在已有回复的前面插入新摘要。
+    val usageCheckpointId: Uuid? = null,
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
@@ -96,7 +98,9 @@ data class UIMessage(
     fun lastRequestUsage(): TokenUsage? = lastUsage ?: usage
 
     /** 最后一次请求结束时的上下文占用（prompt + completion） */
-    fun contextTokens(): Int? = lastRequestUsage()?.let { it.promptTokens + it.completionTokens }
+    fun contextTokens(): Int? = lastRequestUsage()?.let {
+        (it.promptTokens + it.completionTokens).takeIf { count -> count > 0 } ?: it.totalTokens
+    }
 
     /**
      * 用快照还原出一个只用于展示名称和图标的 [Model]

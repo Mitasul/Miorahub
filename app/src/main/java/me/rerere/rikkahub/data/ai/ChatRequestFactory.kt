@@ -2,9 +2,8 @@ package me.rerere.rikkahub.data.ai
 
 import android.content.Context
 import android.util.Log
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -19,24 +18,25 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
-import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
 import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
-import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
+import me.rerere.rikkahub.data.ai.transformers.assemblePrompts
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.ai.transformers.transforms
@@ -46,9 +46,13 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.ToolOrigin
+import me.rerere.rikkahub.data.model.WorkTarget
+import me.rerere.rikkahub.data.model.workTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import kotlin.time.Clock
@@ -58,9 +62,6 @@ private const val TAG = "ChatRequestFactory"
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
- *
- * 正常对话和压缩用同一份上下文组装请求，系统提示词、工具定义、参数和 sessionId 都相同，
- * 压缩请求的前缀才能和上一轮对话一致，命中提示词缓存。
  */
 class ChatTurnContext(
     val settings: Settings,
@@ -70,7 +71,9 @@ class ChatTurnContext(
     val conversationId: Uuid,
     val conversationSystemPrompt: String?,
     val workspaceCwd: String?,
+    val workspaceUpdatedAt: Long?,
     val memories: List<MemoryFile>,
+    val recall: DatedRecall?,
     val tools: List<Tool>,
 )
 
@@ -81,12 +84,11 @@ class ChatRequestFactory(
     private val usageRecorder: UsageRecorder,
     private val chatToolFactory: ChatToolFactory,
     private val memoryRepository: MemoryRepository,
+    private val conversationRepository: ConversationRepository,
     templateTransformer: TemplateTransformer,
-    workspaceRepository: WorkspaceRepository,
+    private val workspaceRepository: WorkspaceRepository,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
-        TimeReminderTransformer,
-        PromptInjectionTransformer,
         PlaceholderTransformer,
         DocumentAsPromptTransformer,
         OcrTransformer,
@@ -100,13 +102,37 @@ class ChatRequestFactory(
         RegexOutputTransformer,
     )
 
+    suspend fun isCurrentProject(origin: ToolOrigin): Boolean {
+        val target = origin.target ?: return true
+        return origin.matchesWorkspace(workspaceRepository.getById(target.workspaceId.toString())?.updatedAt)
+    }
+
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
-    suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
+    suspend fun createContext(
+        settings: Settings,
+        conversation: Conversation,
+        workTarget: WorkTarget? = conversation.workTarget,
+        userInput: UIMessage? = null,
+    ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
-        val assistant = settings.getAssistantOf(conversation)
+        val configured = settings.getAssistantOf(conversation)
+        val scoped = configured.forWorkTarget(workTarget)
         val model = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val allowed = (scoped.enableMemory || scoped.enableRecentChatsReference) &&
+            settings.allowsPersonalization(provider) && !settings.excludesFromMemory(conversation)
+        val assistant = scoped.withPersonalization(allowed)
+        val workspace = workTarget?.let {
+            checkNotNull(workspaceRepository.getById(it.workspaceId.toString())) {
+                context.getString(R.string.chat_page_project_changed)
+            }
+        }
+        val memories = if (assistant.enableMemory) {
+            memoryRepository.getFiles(assistant.memoryId)
+        } else {
+            emptyList()
+        }
         return ChatTurnContext(
             settings = settings,
             assistant = assistant,
@@ -114,14 +140,20 @@ class ChatRequestFactory(
             providerSetting = provider,
             conversationId = conversation.id,
             conversationSystemPrompt = conversation.customSystemPrompt,
-            workspaceCwd = conversation.workspaceCwd,
-            memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
+            workspaceCwd = workTarget?.cwd,
+            workspaceUpdatedAt = workspace?.updatedAt,
+            memories = memories,
+            recall = settings.recallFor(assistant, conversation, userInput) {
+                conversationRepository.getRecentConversations(assistant.id, limit = 12)
+            },
             tools = chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
                 model = model,
                 conversationId = conversation.id,
-                workspaceCwd = conversation.workspaceCwd,
+                memoryInput = userInput?.toText(),
+                workspaceCwd = workTarget?.cwd,
+                workspace = workspace,
             ),
         )
     }
@@ -174,90 +206,69 @@ class ChatRequestFactory(
         return request to hooks
     }
 
-    /**
-     * 生成压缩摘要。
-     *
-     * 请求按正常对话组装（系统提示词、工具定义、参数和 sessionId 都相同），只在末尾追加压缩指令，
-     * 前缀与上一轮对话一致，可以命中提示词缓存，模型也能看到工具调用和结果。
-     * 工具定义必须保留：它属于请求前缀，去掉或改动 tool_choice 都会让缓存失效。
-     */
+    /** 侧请求沿用聊天模型，独立于聊天的服务端会话，不加载工作区、工具和个人记忆。 */
     suspend fun generateCompressionSummary(
-        turn: ChatTurnContext,
+        settings: Settings,
+        conversation: Conversation,
         messages: List<UIMessage>,
         compressPrompt: String,
+        maxTokens: Int,
     ): String {
-        // 组装请求要把全部历史过一遍输入转换器，长对话要算好几秒：不能放在调用方的主线程上，
-        // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完；
-        // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
-        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt) }
-        return try {
-            work.await()
-        } finally {
-            work.cancel()
-        }
-    }
-
-    private suspend fun requestCompressionSummary(
-        turn: ChatTurnContext,
-        messages: List<UIMessage>,
-        compressPrompt: String,
-    ): String {
-        val (requestMessages, params) = buildStep(turn, messages)
-        // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
+        val model = settings.getChatModelOf(conversation) ?: error("No chat model selected")
+        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val assistant = settings.getAssistantOf(conversation).withPersonalization(false)
+        val params = compressionParams(model, assistant, maxTokens)
+        val history = messages.filterPersonalTools(assistant).transforms(
+            transformers = listOf(DocumentAsPromptTransformer),
+            context = context,
+            model = params.model,
+            assistant = assistant,
+            settings = settings,
+        ).expandNotices()
         val result = withRetry(
-            policy = turn.settings.retryPolicy(),
+            policy = settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
+            currentCoroutineContext().ensureActive()
             usageRecorder.wrap(
-                providerManager.getProviderByType(turn.providerSetting),
-                UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
+                providerManager.getProviderByType(provider),
+                UsageTag(UsageSource.COMPRESSION, assistant.id, conversation.id),
             ).generateText(
-                providerSetting = turn.providerSetting,
-                messages = requestMessages + UIMessage.user(compressPrompt),
-                // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
-                params = params.copy(maxTokens = null),
+                providerSetting = provider,
+                messages = history + UIMessage.user(compressPrompt),
+                params = params,
             )
         }
-        val summary = result.message.compressionSummaryOrNull()
-            ?: error(context.getString(R.string.chat_page_compress_tool_call_response))
-        return summary.ifBlank { error("Failed to generate compressed summary") }
+        if (result.message.hasPart<UIMessagePart.Tool>() || result.message.hasPart<UIMessagePart.ServerTool>()) {
+            error(context.getString(R.string.chat_page_compress_tool_call_response))
+        }
+        return result.completeSummaryOrNull() ?: error(context.getString(R.string.chat_page_compress_incomplete))
     }
 
-    /** 一步请求实际发出的消息和参数；正常对话和压缩共用，二者的请求前缀必须一致才能命中提示词缓存 */
     private suspend fun buildStep(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     ): StepRequest {
         val assistant = turn.assistant
-        val requestMessages = buildList {
-            val system = buildString {
-                val effectiveSystemPrompt =
-                    if (assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
-                        turn.conversationSystemPrompt
-                    } else {
-                        assistant.systemPrompt
-                    }
-                if (effectiveSystemPrompt.isNotBlank()) {
-                    append(effectiveSystemPrompt)
-                }
-
-                // 记忆
-                if (assistant.enableMemory) {
-                    appendLine()
-                    append(buildMemoryPrompt(turn.memories))
-                }
-                // 工具prompt
-                turn.tools.forEach { tool ->
-                    appendLine()
-                    append(tool.systemPrompt(turn.model, messages))
-                }
+        val history = messages.filterPersonalTools(assistant)
+        val runtime = buildString {
+            if (assistant.enableMemory) {
+                appendLine()
+                append(buildMemoryPrompt(turn.memories, canEdit = turn.tools.any { it.name in MemoryToolNames.WRITES }))
             }
-            if (system.isNotBlank()) {
-                add(UIMessage.system(prompt = system).copy(isSynthetic = true))
+            turn.tools.forEach { tool ->
+                appendLine()
+                append(tool.systemPrompt(turn.model, history))
             }
-            addAll(messages.limitContext(assistant.contextMessageLimit).withContinuationHint())
-        }.transforms(
+        }
+        val requestMessages = turn.settings.assemblePrompts(
+            assistant = assistant,
+            history = history,
+            conversationPrompt = turn.conversationSystemPrompt,
+            runtimePrompt = runtime,
+            provider = turn.providerSetting,
+        ).transforms(
             transformers = inputTransformers,
             context = context,
             model = turn.model,
@@ -283,8 +294,33 @@ class ChatRequestFactory(
             },
             sessionId = turn.conversationId.toString(),
         )
-        return StepRequest(requestMessages, params)
+        return StepRequest(turn.recall?.attachTo(requestMessages) ?: requestMessages, params)
     }
+}
+
+private val compressionOverrides = setOf(
+    "tools", "tool_choice", "tool_config", "toolconfig", "functions", "function_call",
+    "max_tokens", "max_output_tokens", "max_completion_tokens", "previous_response_id", "conversation",
+)
+
+internal fun compressionParams(model: Model, assistant: Assistant, maxTokens: Int): TextGenerationParams =
+    TextGenerationParams(
+        model = model.copy(tools = emptySet()),
+        maxTokens = maxTokens,
+        customHeaders = (assistant.customHeaders + model.customHeaders).filterNot {
+            it.name.equals("session-id", ignoreCase = true)
+        },
+        customBody = (assistant.customBodies + model.customBodies).filterNot {
+            it.key.lowercase() in compressionOverrides
+        },
+    )
+
+internal fun TextGenerationResult.completeSummaryOrNull(): String? {
+    when (finishReason?.lowercase()?.substringBefore(':')) {
+        null, "", "unknown", "stop", "end_turn", "stop_sequence", "completed", "complete", "success" -> Unit
+        else -> return null
+    }
+    return message.compressionSummaryOrNull()?.takeIf { it.isNotBlank() }
 }
 
 private const val CONTINUATION_HINT =
@@ -315,7 +351,7 @@ internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
  * 压缩请求不经过输出转换器，正文开头的 <think> 思考内容也要在这里剥掉，否则会存进摘要。
  */
 internal fun UIMessage.compressionSummaryOrNull(): String? {
-    if (getTools().isNotEmpty()) return null
+    if (hasPart<UIMessagePart.Tool>() || hasPart<UIMessagePart.ServerTool>()) return null
     return listOf(this)
         .transformThinkTags(now = Clock.System.now(), generationFinished = true)
         .single()
@@ -350,3 +386,16 @@ internal fun backgroundTextGenerationParams(
 
 internal fun Settings.retryPolicy() =
     if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
+
+internal fun Assistant.forWorkTarget(target: WorkTarget?): Assistant = if (target == null) {
+    copy(
+        workspaceId = null,
+        mcpServers = emptySet(),
+        enabledSkills = emptySet(),
+        localTools = localTools.filterNot {
+            it == LocalToolOption.PhoneUse || it == LocalToolOption.Calendar || it == LocalToolOption.Clipboard
+        },
+    )
+} else {
+    copy(workspaceId = target.workspaceId)
+}

@@ -57,6 +57,7 @@ enum class WorkspaceShellStatus {
     INSTALLING,
     READY,
     BROKEN,
+    FILES_MISSING,
 }
 
 enum class WorkspaceStorageArea {

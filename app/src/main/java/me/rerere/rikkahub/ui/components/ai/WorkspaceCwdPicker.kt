@@ -40,6 +40,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.relativeProjectFolder
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceStorageArea
@@ -55,12 +56,17 @@ fun WorkspaceCwdPickerSheet(
 ) {
     val workspaceRepository: WorkspaceRepository = koinInject()
 
-    var browsePath by remember { mutableStateOf(fromAbsolutePath(workspaceDir, currentCwd)) }
+    var browsePath by remember(workspaceId, currentCwd) {
+        mutableStateOf(relativeProjectFolder(workspaceDir, currentCwd).orEmpty())
+    }
     var entries by remember { mutableStateOf<List<WorkspaceFileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(browsePath) {
+    LaunchedEffect(workspaceId, browsePath) {
         loading = true
+        failed = false
+        entries = emptyList()
         try {
             val result = withContext(Dispatchers.IO) {
                 workspaceRepository.listFiles(workspaceId, WorkspaceStorageArea.FILES, browsePath)
@@ -70,7 +76,7 @@ fun WorkspaceCwdPickerSheet(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            entries = emptyList()
+            failed = true
             loading = false
         }
     }
@@ -87,11 +93,6 @@ fun WorkspaceCwdPickerSheet(
                 text = stringResource(R.string.workspace_cwd_select_directory),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             )
-            Text(
-                text = stringResource(R.string.workspace_cwd_select_desc),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -104,7 +105,7 @@ fun WorkspaceCwdPickerSheet(
                         browsePath = browsePath.substringBeforeLast('/', missingDelimiterValue = "")
                     },
                 ) {
-                    Icon(HugeIcons.ArrowTurnBackward, contentDescription = null)
+                    Icon(HugeIcons.ArrowTurnBackward, contentDescription = stringResource(R.string.back))
                 }
                 Text(
                     text = toAbsolutePath(workspaceDir, browsePath),
@@ -112,7 +113,7 @@ fun WorkspaceCwdPickerSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = TextOverflow.StartEllipsis,
                 )
             }
 
@@ -130,7 +131,7 @@ fun WorkspaceCwdPickerSheet(
                             Text(
                                 text = entry.name,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                overflow = TextOverflow.StartEllipsis,
                             )
                         },
                         leadingContent = {
@@ -151,7 +152,7 @@ fun WorkspaceCwdPickerSheet(
                 if (!loading && dirs.isEmpty()) {
                     item {
                         Text(
-                            text = stringResource(R.string.workspace_cwd_no_subdirectories),
+                            text = stringResource(if (failed) R.string.workspace_detail_load_failed else R.string.workspace_cwd_no_subdirectories),
                             modifier = Modifier.padding(16.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -175,8 +176,8 @@ fun WorkspaceCwdPickerSheet(
                         Text(stringResource(R.string.workspace_cwd_reset))
                     }
                 }
-                FilledTonalButton(onClick = {
-                    onSelectCwd(toAbsolutePath(workspaceDir, browsePath))
+                FilledTonalButton(enabled = !loading && !failed, onClick = {
+                    onSelectCwd(if (browsePath.isBlank()) null else toAbsolutePath(workspaceDir, browsePath))
                     onDismiss()
                 }) {
                     Text(stringResource(R.string.workspace_cwd_set))
@@ -188,9 +189,4 @@ fun WorkspaceCwdPickerSheet(
 
 private fun toAbsolutePath(workspaceDir: String, relativePath: String): String {
     return if (relativePath.isBlank()) workspaceDir else "${workspaceDir.trimEnd('/')}/$relativePath"
-}
-
-private fun fromAbsolutePath(workspaceDir: String, absolutePath: String?): String {
-    if (absolutePath.isNullOrBlank()) return ""
-    return absolutePath.removePrefix("${workspaceDir.trimEnd('/')}/").removePrefix(workspaceDir)
 }

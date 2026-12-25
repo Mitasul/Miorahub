@@ -25,7 +25,6 @@ import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
-import me.rerere.rikkahub.data.ai.tools.createMemoryConversationTools
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.ai.tools.memoryWritePath
 import me.rerere.rikkahub.data.datastore.Settings
@@ -62,8 +61,7 @@ private const val ASSISTANT_MESSAGE_LENGTH = 2000
 private const val PENDING_WINDOW_MS = 7L * 24 * 60 * 60 * 1000
 
 /**
- * 后台记忆整理：把各个对话里上次整理之后新增的轮次交给一个只带记忆工具和对话查询工具的 agent，
- * 由它决定哪些事实值得长期保存。
+ * 后台只处理筛选过的新增轮次，不向整理模型开放聊天搜索或原文读取。
  *
  * 主对话默认不写记忆，只在用户明确要求时才写；日常的积累都靠这里。
  * 什么时候整理由 [MemoryConsolidationScheduler] 决定。
@@ -79,9 +77,13 @@ class MemoryConsolidator(
 
     override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? =
         withContext(Dispatchers.IO) {
-            val assistant = settingsStore.awaitLoaded().getAssistantById(conversation.assistantId)
+            val settings = settingsStore.awaitLoaded()
+            val assistant = settings.getAssistantById(conversation.assistantId)
                 ?.takeIf { it.enableMemory } ?: return@withContext null
-            val pending = loadPendingTurns(conversation)
+            val model = settings.consolidationModel(conversation, assistant)?.first ?: return@withContext null
+            val provider = model.findProvider(settings.providers) ?: return@withContext null
+            if (!settings.allowsPersonalization(provider)) return@withContext null
+            val pending = loadPendingTurns(conversation, settings)
             if (pending.turns.isEmpty()) {
                 null
             } else {
@@ -155,31 +157,37 @@ class MemoryConsolidator(
         val settings = settingsStore.awaitLoaded()
         val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
         if (assistants.isEmpty()) return null
-        val assistantIds = assistants.map { it.id }.toSet()
-
-        val batches = conversationIds
+        val assistantById = assistants.associateBy { it.id }
+        val candidates = conversationIds
             .mapNotNull { conversationRepo.getConversationById(it) }
-            .filter { it.assistantId in assistantIds }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
-                val pending = loadPendingTurns(conversation)
-                if (pending.turns.isEmpty()) null else Batch(conversation, pending)
+                val assistant = assistantById[conversation.assistantId] ?: return@mapNotNull null
+                val model = settings.consolidationModel(conversation, assistant)?.first ?: return@mapNotNull null
+                val provider = model.findProvider(settings.providers) ?: return@mapNotNull null
+                if (!settings.allowsPersonalization(provider)) return@mapNotNull null
+                val pending = loadPendingTurns(conversation, settings)
+                if (pending.turns.isEmpty()) null else Batch(conversation, pending, model.id)
             }
-            .withinTranscriptBudget()
+        val targetModelId = candidates.firstOrNull()?.modelId
+        val batches = if (targetModelId == null) {
+            emptyList()
+        } else {
+            candidates.filter { it.modelId == targetModelId }.withinTranscriptBudget()
+        }
         val files = memoryRepository.getFiles(memoryId)
         // 没有新的轮次时，只有手动清理且记忆库里有东西才值得调用模型
         if (batches.isEmpty() && (!fullReview || files.isEmpty())) return null
 
         val (model, reasoningLevel) = settings.consolidationModel(
             batches.firstOrNull()?.conversation,
-            assistants.first()
+            assistants.first { batches.isEmpty() || it.id == batches.first().conversation.assistantId }
         )
             ?: error("No model available")
         val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
-        // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
+        if (!settings.allowsPersonalization(providerSetting)) return null
         val tools = buildMemoryTools(memoryRepository, memoryId)
-            .filter { fullReview || it.name != MemoryToolNames.DELETE } +
-            createMemoryConversationTools(conversationRepo, assistantIds)
+            .filter { fullReview || it.name != MemoryToolNames.DELETE }
         val systemPrompt = buildMemoryConsolidationPrompt(fullReview)
         // 整次整理的每一步用同一个会话 ID，服务端才能命中前面几步的缓存
         val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
@@ -239,7 +247,11 @@ class MemoryConsolidator(
         )
     }
 
-    private suspend fun loadPendingTurns(conversation: Conversation): PendingMemoryTurns {
+    private suspend fun loadPendingTurns(conversation: Conversation, settings: Settings): PendingMemoryTurns {
+        if (settings.excludesFromMemory(conversation)) {
+            advance(conversation.id, conversation.updateAt.toEpochMilli())
+            return PendingMemoryTurns(emptyList(), 0, null)
+        }
         val messages = conversation.dialogueMessages()
         val consolidatedAt = consolidationDao.getConsolidatedAt(conversation.id.toString())
             // 第一次见到这个对话：定下从哪里开始整理并记下来，这之后的轮次一轮都不会被跳过
@@ -263,15 +275,16 @@ class MemoryConsolidator(
     }.isSuccess
 }
 
-private class Batch(val conversation: Conversation, val pending: PendingMemoryTurns) {
+private class Batch(val conversation: Conversation, val pending: PendingMemoryTurns, val modelId: Uuid) {
     val input: MemoryConsolidationConversation by lazy {
-        val messages = conversation.dialogueMessages().withIndex().filterNot { it.value.isContextCheckpoint }
+        val messages = memoryTurnsOf(conversation.dialogueMessages()).mapNotNull { it.forMemory() }
         val firstPosition = pending.turns.first().position
         MemoryConsolidationConversation(
             id = conversation.id.toString(),
-            title = conversation.title,
+            title = "",
             recentContext = messages
-                .filter { it.index < firstPosition }
+                .filter { it.position < firstPosition }
+                .flatMap { it.messages }
                 .takeLast(RECENT_CONTEXT_MESSAGES)
                 .toMemoryTranscript(RECENT_CONTEXT_MESSAGE_LENGTH, RECENT_CONTEXT_MESSAGE_LENGTH),
             newTurns = pending.turns
@@ -291,7 +304,7 @@ private fun List<Batch>.withinTranscriptBudget(): List<Batch> {
 }
 
 // 依次用记忆整理模型、快速模型，推理强度跟着用上的那个；整理要调用工具，都不支持时退回对话模型
-private fun Settings.consolidationModel(
+internal fun Settings.consolidationModel(
     conversation: Conversation?,
     assistant: Assistant,
 ): Pair<Model, ReasoningLevel>? {
@@ -299,7 +312,7 @@ private fun Settings.consolidationModel(
     val (model, reasoningLevel) = toolModel(memoryModelId)?.let { it to memoryModelReasoningLevel }
         ?: toolModel(fastModelId)?.let { it to fastModelReasoningLevel }
         ?: (conversation?.let { getChatModelOf(it) } ?: findModelById(assistant.chatModelId ?: chatModelId))
-            ?.let { it to fastModelReasoningLevel }
+            ?.takeIf { ModelAbility.TOOL in it.abilities }?.let { it to fastModelReasoningLevel }
         ?: return null
     return model.copy(tools = emptySet()) to reasoningLevel
 }
@@ -357,8 +370,10 @@ private fun memoryTurnsOf(messages: List<UIMessage>): List<MemoryTurn> {
     }
 }
 
-// 只发了图片之类没有文字的轮次没有可提取的内容
-private val MemoryTurn.hasUserText: Boolean get() = userMessage.toText().isNotBlank()
+// 只发了图片之类没有文字的轮次没有可提取的内容；具体是否记录交由整理模型结合完整语境智能判断
+private val MemoryTurn.hasUserText: Boolean get() = userMessage.isUserStatement && userMessage.toText().isNotBlank()
+
+private fun MemoryTurn.forMemory(): MemoryTurn? = takeIf { it.hasUserText }
 
 /**
  * 第一次跟踪一个对话时的整理进度：只回看最近 [MAX_TURNS_PER_CONVERSATION] 轮。
@@ -399,7 +414,7 @@ internal fun pendingMemoryTurns(
         consolidatedThrough = last.userMessage.time() - 1
     }
 
-    pending = pending.filter { it.hasUserText }
+    pending = pending.mapNotNull { it.forMemory() }
     val batch = pending.take(MAX_TURNS_PER_CONVERSATION)
     if (batch.isNotEmpty()) {
         val batchEnd = batch.last().userMessage.time()
@@ -421,7 +436,7 @@ internal fun pendingMemoryTurns(
 }
 
 /**
- * 转成给整理器看的文本，每条消息带上位置编号，方便它用 conversation_read 读被截断的部分。
+ * 转成给整理器看的文本，保留原位置编号。
  *
  * 主对话里按用户要求改过记忆的地方单独标一行，整理器要以用户的明确修改为准。
  */

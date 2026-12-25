@@ -11,11 +11,10 @@
 | `app/` | Android 主工程：主界面路由、聊天页、设置页、数据库（Room / DataStore）、应用图标与名称 |
 | `ai/` | 多厂商大模型接口适配层（OpenAI / Gemini / Anthropic 等请求与流式解析） |
 | `ui/` & `material3/` | 通用 Compose UI 组件与 Material 3 Expressive 主题样式 |
-| `workspace/` & `terminal/` | 本地 Linux Agent 环境（proot）与终端模拟器支持 |
+| `workspace/` & `terminal/` | 本机项目、按需启用的 Linux 环境（PRoot）、SSH 工作区与终端模拟器 |
 | `search/` | 联网搜索引擎集成（Exa、Tavily、Brave、智谱等） |
 | `mediagen/` & `speech/` | 图像/视频生成与语音能力模块 |
 | `document/` | 文档读取与解析模块 |
-| `web/` & `web-ui/` | 内置局域网/多端 Web 访问服务端与前端工程（基于 Node + pnpm） |
 | `oauth/` | OAuth 登录授权模块 |
 
 ---
@@ -33,7 +32,7 @@ defaultConfig {
 > GitHub Actions 工作流已自动根据 `applicationId` 动态生成匹配的 `google-services.json`，改包名后直接推送即可正常云端打包；本地如用 Android Studio 编译，同步更新 `app/google-services.json` 中的 `package_name` 即可。
 
 ### 修改应用名称与图标
-- **名称**：修改 `app/src/main/res/values/strings.xml` 及 `values-zh-rCN/strings.xml` 中的 `app_name`。
+- **名称**：修改 `app/src/main/res/values/strings.xml` 及 `values-zh/strings.xml` 中的 `app_name`。
 - **图标**：替换 `app/src/main/res/mipmap-*` 下的图标资源（或使用 Android Studio 的 `Image Asset` 向导生成）。
 
 ---
@@ -52,19 +51,22 @@ defaultConfig {
 
 ### 方式二：本地 Android Studio 编译
 - 本地已生成好签名文件 `app/app.key`、签名配置 `local.properties` 和占位 `app/google-services.json`（均在 `.gitignore` 中，不会泄露到公开仓库）。
-- 注意 `web` 模块在构建前会编译 `web-ui` 前端，本地编译前需确保已安装 Node.js 与 `pnpm`，并在 `web-ui/` 目录执行一次 `pnpm install`。
+- Android 工程已移除内置网页服务器，构建不再依赖 Node.js 或 pnpm。聊天 HTML 预览、局域网模型和 WebDAV 仍可使用。
 
 ---
 
-## 4. 同步上游官方更新
+## 4. 选择上游更新
 
-本地已为你添加 `upstream` 远端（指向 `https://github.com/rikkahub/rikkahub.git`），后续想拉取官方新功能时执行：
+从 `upstream` 获取更新，先按模块查看差异，再选择需要移植的提交。例如本次从 RikkaHub 3.4.1 选取了以下改动。
 
-```bash
-git fetch upstream
-git merge upstream/master
-```
-如有代码冲突，解决后 `git commit` 并 `git push` 即可。
+| 上游提交 | 引入内容 |
+| --- | --- |
+| `a09e4dc54` | 全文索引损坏时保护主数据库 |
+| `7336c1857`、`5ba269024` | 更新上游 PRoot 预编译库，修正临时目录权限 |
+| `7a8a55164` | 工作区批量导入、导出和新建文件夹 |
+| `8248807a` | 保留 S3 备份目录，兼容原有默认路径 |
+
+保留 MioraHub 的包名、签名配置、可删除的供应商列表和原版 ZIP 恢复流程。移植后检查旧对话分支、附件、项目文件、助手配置和记忆。缺失的本机项目可在文件页选择原目录补充。原版备份不含 Linux 环境，设备授权和 SSH 凭据可能需要重新设置。
 
 ---
 

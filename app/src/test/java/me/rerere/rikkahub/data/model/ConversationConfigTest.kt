@@ -1,9 +1,14 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.json.Json
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import org.junit.Assert.assertEquals
@@ -219,5 +224,67 @@ class ConversationConfigTest {
         // 会话自己绑定过的保留，没绑定过的继承助手
         assertEquals(setOf(conversationInjection), bound.modeInjectionIds)
         assertEquals(setOf(lorebook), bound.lorebookIds)
+    }
+
+    @Test
+    fun legacyConversationStartsInChatAndKeepsItsWorkspace() {
+        val old = Json.decodeFromString<ConversationConfig>("""{"workspaceId":"$workspace"}""")
+        val loaded = conversation().copy(config = old, workspaceCwd = "/workspace/docs")
+        assertNull(loaded.workTarget)
+        assertEquals(workspace, settings().getAssistantOf(loaded).workspaceId)
+        val working = loaded.withWorkMode(settings(), workspace)
+        assertEquals(WorkTarget(workspace, "/workspace/docs"), working.workTarget)
+        val discussion = working.withWorkMode(settings(), null)
+        assertNull(discussion.workTarget)
+        assertEquals(workspace, discussion.config?.workspaceId)
+        assertEquals("/workspace/docs", discussion.workspaceCwd)
+    }
+
+    @Test
+    fun switchingProjectsDoesNotChangeTheAssistantOrOtherChats() {
+        val settings = settings()
+        val next = Uuid.random()
+        val current = conversation().copy(workspaceCwd = "/workspace/first")
+        val working = current.withWorkMode(settings, next)
+        assertEquals(WorkTarget(next), working.workTarget)
+        assertNull(working.workspaceCwd)
+        assertEquals(workspace, settings.getAssistantOf(current).workspaceId)
+        assertEquals(modelA, settings.getChatModelOf(working))
+        assertEquals(current.messageNodes, working.messageNodes)
+    }
+
+    @Test
+    fun returningToPendingProjectRestoresTheOriginalFolder() {
+        val request = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool("1", "workspace_write_file", "{}", approvalState = ToolApprovalState.Pending),
+            ),
+        )
+        val origin = ToolOrigin(request.id, WorkTarget(workspace, "/workspace/reports"), workspaceUpdatedAt = 10)
+        val working = conversation().copy(
+            config = ConversationConfig(workspaceId = workspace, workMode = true, toolOrigin = origin),
+            workspaceCwd = "/workspace/reports",
+            messageNodes = listOf(request.toMessageNode()),
+        )
+        val other = working.withWorkMode(settings(), Uuid.random())
+        assertNull(other.workspaceCwd)
+        assertEquals(origin.target, other.withWorkMode(settings(), workspace).workTarget)
+        assertNull(other.copy(messageNodes = emptyList()).withWorkMode(settings(), workspace).workspaceCwd)
+    }
+
+    @Test
+    fun workResultsAndPendingApprovalSurviveModelChangesAndReload() {
+        val settings = settings()
+        val working = conversation().withWorkMode(settings, workspace)
+        val origin = ToolOrigin(Uuid.random(), working.workTarget)
+        val saved = WorkDocument(workspace, Uuid.random(), "index (1).html")
+        val configured = working.copy(config = working.config!!.copy(lastDocument = saved, toolOrigin = origin))
+        val changed = configured.withAssistantUpdate(assistant.copy(chatModelId = modelB.id), settings)
+        val persisted = Json.decodeFromString<ConversationConfig>(Json.encodeToString(changed.config!!))
+        assertTrue(persisted.workMode)
+        assertEquals(modelB.id, persisted.chatModelId)
+        assertEquals(origin, persisted.toolOrigin)
+        assertEquals(saved, persisted.lastDocument)
     }
 }

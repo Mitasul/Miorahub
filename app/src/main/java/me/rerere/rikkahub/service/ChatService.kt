@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +34,6 @@ import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -50,8 +50,13 @@ import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
+import me.rerere.rikkahub.data.ai.allowsBackgroundHistory
+import me.rerere.rikkahub.data.ai.isUserStatement
+import me.rerere.rikkahub.data.ai.tools.projectDocument
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.autoCompressAtTokens
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEvent
@@ -69,7 +74,6 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
-import me.rerere.rikkahub.data.model.insertContextCheckpoint
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.lastContextTokens
 import me.rerere.rikkahub.data.model.localFileUrls
@@ -78,20 +82,23 @@ import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
+import me.rerere.rikkahub.data.model.ToolOrigin
+import me.rerere.rikkahub.data.model.WorkDocument
+import me.rerere.rikkahub.data.model.WorkTarget
+import me.rerere.rikkahub.data.model.withWorkMode
+import me.rerere.rikkahub.data.model.withMemoryExclusion
+import me.rerere.rikkahub.data.model.workTarget
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
-import me.rerere.rikkahub.web.BadRequestException
-import me.rerere.rikkahub.web.NotFoundException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
@@ -131,9 +138,22 @@ class ChatService(
     private val draftStore: ChatDraftStore,
 ) {
     /** 一次 agent 运行发给模型的消息，和回复要写进的节点 */
-    private class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
-        /** 接着已有的助手消息写时是它的 id，新开回复时为空 */
-        val continuedMessageId: Uuid? get() = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id
+    internal class ReplyTarget(
+        val history: List<UIMessage>,
+        val nodeId: Uuid,
+        val continueLastAssistant: Boolean = true,
+    ) {
+        val continuedMessageId: Uuid?
+            get() = history.lastOrNull()?.takeIf { continueLastAssistant && it.role == MessageRole.ASSISTANT }?.id
+
+        fun afterTools(message: UIMessage, startNewReply: Boolean): ReplyTarget {
+            val previous = if (continuedMessageId == message.id) history.dropLast(1) else history
+            return ReplyTarget(
+                history = previous + message,
+                nodeId = if (startNewReply) Uuid.random() else nodeId,
+                continueLastAssistant = !startNewReply,
+            )
+        }
     }
 
     private fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?): ReplyTarget {
@@ -227,9 +247,15 @@ class ChatService(
 
     init {
         appScope.launch {
+            settingsStore.settingsFlow.collect { settings ->
+                sessionManager.snapshot().forEach { it.autoCompression.cancelIfChanged(settings) }
+            }
+        }
+        appScope.launch {
             backgroundShellManager.noticeEvents.collect { event ->
                 when (event) {
-                    is BackgroundShellNoticeEvent.Posted -> postNotice(event.conversationId, event.key, event.notice)
+                    is BackgroundShellNoticeEvent.Posted ->
+                        postNotice(event.conversationId, event.key, event.notice, event.workspaceId)
                     is BackgroundShellNoticeEvent.Withdrawn ->
                         sessionManager.get(event.conversationId)?.inbox?.withdraw(event.key)
                 }
@@ -243,11 +269,13 @@ class ChatService(
         if (session.state.value.isAwaitingToolApproval) {
             session.inbox.failReplyWaiters(context.getString(R.string.chat_page_voice_tool_approval))
         }
-        appScope.launch {
-            // 先压缩再处理收件箱：压缩任务结束时会再回到这里
-            if (cause == null && launchAutoCompressIfNeeded(session) != null) return@launch
-            dispatchInbox(session.id)
+        // 只取已完成的摘要，不让收件箱等网络请求。
+        if (cause != null || session.inbox.state.value.paused || session.state.value.isAwaitingToolApproval) {
+            session.autoCompression.cancel()
+        } else if (session.autoCompression.applyReady(settingsStore.settingsFlow.value)) {
+            sessionManager.launchWithSession(session.id) { saveTurnCheckpoint(it) }
         }
+        appScope.launch { dispatchInbox(session.id) }
     }
 
     // 保留 UI/Web 的入口，生命周期和状态查询统一交给 SessionManager。
@@ -284,6 +312,13 @@ class ChatService(
     /** 任务槽里的任务在做什么，槽空着时是 null */
     fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
         sessionManager.getActivityFlow(conversationId)
+
+    fun getAutoCompressionFlow(conversationId: Uuid): StateFlow<Boolean> =
+        sessionManager.getOrCreate(conversationId).autoCompression.active
+
+    fun stopAutoCompression(conversationId: Uuid) {
+        sessionManager.get(conversationId)?.autoCompression?.cancel()
+    }
 
     private fun launchGenerationJob(
         conversationId: Uuid,
@@ -334,7 +369,7 @@ class ChatService(
         )
     }
 
-    /** 持有会话引用并确保已加载后执行 [block]；[createIfMissing] 为 false 时数据库里没有就抛 NotFoundException */
+    /** 持有会话引用并确保已加载后执行 [block]；[createIfMissing] 为 false 时数据库里没有就抛 ChatItemNotFoundException */
     private suspend fun <T> withLoadedSession(
         conversationId: Uuid,
         createIfMissing: Boolean = true,
@@ -344,7 +379,7 @@ class ChatService(
         session.initialize(
             load = { loadConversation(conversationId) },
             create = {
-                if (!createIfMissing) throw NotFoundException("Conversation not found")
+                if (!createIfMissing) throw ChatItemNotFoundException("Conversation not found")
                 newConversation(conversationId, newConversationAssistantId)
             },
         )
@@ -378,6 +413,7 @@ class ChatService(
     private suspend fun mutate(conversationId: Uuid, transform: (Conversation) -> Conversation): Conversation =
         withLoadedSession(conversationId) { session ->
             session.update(transform)
+            session.autoCompression.cancelIfChanged()
             session.flush().also { dispatchInbox(conversationId) }
         }
 
@@ -459,7 +495,7 @@ class ChatService(
         synchronized(session) {
             // 没有排队的用户输入时，新消息就是用户要继续的意思；等待中的通知跟着这一轮发出
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(content, answer)
+            session.inbox.enqueue(content, answer, target = session.state.value.workTarget)
             dispatchInbox(conversationId)
         }
     }
@@ -477,7 +513,7 @@ class ChatService(
                 context.getString(R.string.chat_page_voice_tools_before_resume)
             }
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), reply = reply)
+            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), reply = reply, target = session.state.value.workTarget)
             dispatchInbox(conversationId)
         }
         return reply
@@ -487,8 +523,8 @@ class ChatService(
      * 放入一条运行时通知，例如后台命令结束。
      * 正在生成时这一轮在下一步请求模型前取走；空闲时主动开一轮，不用等用户再发消息。
      */
-    fun postNotice(conversationId: Uuid, key: String, notice: UIMessagePart.Notice) {
-        sessionManager.getOrCreate(conversationId).inbox.post(key, notice)
+    fun postNotice(conversationId: Uuid, key: String, notice: UIMessagePart.Notice, workspaceId: String? = null) {
+        sessionManager.getOrCreate(conversationId).inbox.post(key, notice, workspaceId)
         dispatchInbox(conversationId)
     }
 
@@ -520,13 +556,14 @@ class ChatService(
                 ensureInitialized(session)
                 finishInterruptedPendingTools(session)
 
-                val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
+                val settings = settingsStore.awaitLoaded()
+                val assistant = settings.getStoredAssistantOf(session.state.value)
                 val processedContent = queued.parts.replaceUserRegexes(assistant)
 
                 val previousIds = session.state.value.currentMessages.mapTo(HashSet()) { it.id }
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
                 // 不回复时留在收件箱，这一轮结束后单独开一轮
-                val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
+                val notices = if (queued.answer) session.inbox.takeNoticesFor(queued.target) else emptyList()
                 session.update {
                     it.copy(
                         messageNodes = it.messageNodes +
@@ -540,7 +577,7 @@ class ChatService(
                 session.flush()
                 session.submittingMessage = null
 
-                val result = if (queued.answer) runTurn(session) else null
+                val result = if (queued.answer) runTurn(session, workTarget = queued.target) else null
 
                 queued.reply?.completeWith(runCatching {
                     check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
@@ -579,20 +616,21 @@ class ChatService(
                 // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
                 session.initialize(
                     load = { loadConversation(conversationId) },
-                    create = { throw NotFoundException("Conversation not found") },
+                    create = { throw ChatItemNotFoundException("Conversation not found") },
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
                 if (session.state.value.isAwaitingToolApproval) return@launchGenerationJob
-                val notices = session.inbox.takeNotices()
+                val target = session.state.value.workTarget
+                val notices = session.inbox.takeNoticesFor(target, discardUnrelated = true)
                 if (notices.isEmpty()) return@launchGenerationJob
                 // 存成 user 节点：重新生成和分支都和普通消息一样
                 session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
                 session.flush()
-                runTurn(session)
+                runTurn(session, workTarget = target)
                 _generationDoneFlow.emit(conversationId)
-            } catch (e: NotFoundException) {
+            } catch (e: ChatItemNotFoundException) {
                 Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
-                session.inbox.takeNotices()
+                session.inbox.clearNotices()
             } catch (e: Exception) {
                 reportFailure(session, e, R.string.error_title_generation)
             }
@@ -617,6 +655,7 @@ class ChatService(
     fun regenerateAtMessage(conversationId: Uuid, messageId: Uuid) {
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
+            session.autoCompression.cancel()
             val previousJob = session.getJob()
             val job = launchGenerationJob(conversationId = conversationId) {
                 try {
@@ -679,8 +718,23 @@ class ChatService(
                             else -> ToolApprovalState.Denied(reason)
                         }
 
-                        val updated = session.tryUpdate { it.withToolApproval(toolCallId, newApprovalState) }
-                            ?: return@afterPreviousGeneration
+                        val origin = session.state.value.config?.toolOrigin
+                        if (approved && origin != null) {
+                            check(requestFactory.isCurrentProject(origin)) {
+                                context.getString(R.string.chat_page_project_changed)
+                            }
+                        }
+                        val updated = session.tryUpdate { latest ->
+                            if (approved && origin?.target != null) {
+                                val message = latest.currentMessages.lastOrNull { message ->
+                                    message.getTools().any { it.toolCallId == toolCallId && it.isPending }
+                                } ?: return@tryUpdate null
+                                check(origin == latest.config?.toolOrigin && origin.resume(message.id, latest.workTarget) != null) {
+                                    context.getString(R.string.chat_page_return_to_project)
+                                }
+                            }
+                            latest.withToolApproval(toolCallId, newApprovalState)
+                        } ?: return@afterPreviousGeneration
                         session.flush()
 
                         // Only continue generation when all pending tools are handled
@@ -706,16 +760,29 @@ class ChatService(
      *
      * 默认接着当前分支的末尾回复；[regenerateNodeId] 不为空时只发送这个节点之前的消息，回复作为它的新分支。
      * 发送的最后一条是助手消息时从它继续（比如审批之后），回复写回那条消息。
-     * 开了自动压缩时，工具执行完发现上下文占用达到阈值就在这里压缩，之后的步骤写进检查点后面新的一条回复。
+     * 一批工具执行完才切换上下文。生成摘要期间后续步骤可继续，接近模型上限才等待。
      * 失败时报告错误、暂停消息队列并返回 [TurnResult.Failed]；取消时直接抛出。
      */
-    private suspend fun runTurn(session: ConversationSession, regenerateNodeId: Uuid? = null): TurnResult {
+    private suspend fun runTurn(
+        session: ConversationSession,
+        regenerateNodeId: Uuid? = null,
+        workTarget: WorkTarget? = session.state.value.workTarget,
+    ): TurnResult {
         val conversationId = session.id
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
         session.replyMessageId.value = null
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
         var senderName = ""
         try {
+            if (regenerateNodeId == null && session.autoCompression.job != null) {
+                val previous = session.state.value
+                val settings = settingsStore.awaitLoaded()
+                val window = settings.getChatModelOf(previous)?.contextLength
+                adoptCompression(
+                    session,
+                    wait = nearContextLimit(previous.lastContextTokens(), window, settings.getAssistantOf(previous).maxTokens),
+                )
+            }
             val settings = settingsStore.awaitLoaded()
             // 清掉上一轮的建议；没法继续执行的工具调用发给模型会被拒绝，先去掉。
             // 重新生成时只清理要发给模型的节点，被重新生成的节点保持原样，旧回复留作分支
@@ -734,7 +801,22 @@ class ChatService(
             // 中途压缩把检查点插在回复之后；重新生成较早的消息时后面还有别的节点，不压缩
             val canCompress = regenerateNodeId == null || conversation.messageNodes.lastOrNull()?.id == regenerateNodeId
 
-            val turn = requestFactory.createContext(settings, conversation)
+            val continued = target.history.lastOrNull()?.takeIf { it.id == target.continuedMessageId }
+            val remaining = continued?.getTools()?.filterNot { it.isExecuted }.orEmpty()
+            val origin = conversation.config?.toolOrigin
+            val executionTarget = when {
+                continued == null || remaining.isEmpty() -> workTarget
+                remaining.all { it.approvalState is ToolApprovalState.Denied } -> null
+                else -> origin?.resume(continued.id, workTarget)
+            }
+            val input = target.history.lastOrNull { it.role == MessageRole.USER && !it.isContextCheckpoint }
+                ?.takeIf { it.isUserStatement }
+            val turn = requestFactory.createContext(settings, conversation, executionTarget, input)
+            if (remaining.isNotEmpty() && executionTarget != null) {
+                check(origin?.matchesWorkspace(turn.workspaceUpdatedAt) == true) {
+                    context.getString(R.string.chat_page_project_changed)
+                }
+            }
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
@@ -743,38 +825,58 @@ class ChatService(
             warnIfToolsUnavailable(turn, conversationId)
 
             var finishReason: AgentFinishReason? = null
-            // 上一段是压缩后新开的；摘要加系统提示词本身就超过阈值时再压也没用，这一轮不再压缩
-            var afterCompression = false
-            var compressionUseless = false
+            val compression = session.autoCompression
             var lastCheckpoint = TimeSource.Monotonic.markNow()
+            var compressionStarted = false
+            var justCompressed = false
+            var stepsUsed = 0
             try {
                 while (true) {
                     val replyNodeId = target.nodeId
-                    val freshReply = afterCompression
+                    val previousSteps = target.history.lastOrNull()?.takeIf { it.id == target.continuedMessageId }
+                        ?.stepCount ?: 0
                     val (request, hooks) = requestFactory.createAgent(
                         turn = turn,
                         messages = target.history,
                         processingStatus = session.processingStatus,
-                        takePendingParts = session.inbox::takeNotices,
+                        takePendingParts = { session.inbox.takeNoticesFor(executionTarget) },
                         pauseAfterTools = pause@{ message ->
-                            if (!canCompress || compressionUseless) return@pause false
-                            // 同一条回复只试一次，压缩失败后接着它写时不再重试
-                            if (message.id == session.autoCompressedReplyId) return@pause false
-                            if (!reachesAutoCompressThreshold(turn.model, message.contextTokens())) return@pause false
-                            if (freshReply && (message.stepCount ?: 0) <= 1) {
-                                compressionUseless = true
-                                return@pause false
+                            if (!canCompress) return@pause false
+                            if (compression.ready) return@pause true
+                            if (compression.job != null) {
+                                return@pause nearContextLimit(message.contextTokens(), turn.model.contextLength, turn.assistant.maxTokens)
                             }
-                            true
+                            // 刚切换后第一步就超出设定用量，重复总结同一份系统提示和摘要无益。
+                            if (justCompressed && (message.stepCount ?: 0) <= previousSteps + 1) return@pause false
+                            !compressionStarted && compression.shouldStart(settingsStore.settingsFlow.value, message)
                         },
                     )
+                    val segment = request.copy(
+                        maxSteps = request.maxSteps - stepsUsed,
+                        continueLastAssistant = target.continueLastAssistant,
+                    )
+                    var pausedMessage: UIMessage? = null
                     finishReason = null
-                    runAgent(request, hooks).flowOn(Dispatchers.IO).collect { event ->
+                    runAgent(segment, hooks).flowOn(Dispatchers.IO).collect { event ->
                         when (event) {
                             is AgentEvent.MessageUpdated -> {
                                 // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
                                 session.processingStatus.value = null
-                                session.update { it.upsertMessage(replyNodeId, event.message) }
+                                session.update { latest ->
+                                    val updated = latest.upsertMessage(replyNodeId, event.message)
+                                    val config = updated.config ?: return@update updated
+                                    when {
+                                        event.message.endsWithExecutedTool() && executionTarget != null -> {
+                                            val output = event.message.projectDocument(executionTarget) ?: return@update updated
+                                            updated.copy(config = config.copy(lastDocument = output))
+                                        }
+                                        event.message.getTools().any { it.isPending } -> {
+                                            val origin = ToolOrigin(event.message.id, executionTarget, turn.workspaceUpdatedAt)
+                                            updated.copy(config = config.copy(toolOrigin = origin))
+                                        }
+                                        else -> updated
+                                    }
+                                }
                                 session.replyMessageId.value = event.message.id
                                 // 通知等边缘副作用由 ChatNotificationManager 消费；
                                 // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
@@ -799,14 +901,32 @@ class ChatService(
                             is AgentEvent.Finished -> {
                                 Log.i(TAG, "runTurn: finished (${event.reason})")
                                 finishReason = event.reason
+                                if (event.reason == AgentFinishReason.Paused) pausedMessage = event.message
+                                stepsUsed += ((event.message.stepCount ?: 0) - previousSteps).coerceAtLeast(0)
                             }
                         }
                     }
                     if (finishReason != AgentFinishReason.Paused) break
 
-                    afterCompression = compressMidTurn(session)
-                    // 压缩成功：检查点在末尾，新开一条回复；失败：接着刚才那条回复写
-                    target = replyTargetOf(session.state.value, regenerateNodeId = null)
+                    val reply = checkNotNull(pausedMessage)
+                    val started = !compressionStarted && startAutoCompression(session, turn, midTurn = true)
+                    if (started) {
+                        compressionStarted = true
+                        saveTurnCheckpoint(session)
+                    }
+                    val adopted = adoptCompression(
+                        session,
+                        wait = nearContextLimit(reply.contextTokens(), turn.model.contextLength, turn.assistant.maxTokens),
+                        expectedReplyId = reply.id,
+                    )
+                    justCompressed = adopted != null
+                    if (justCompressed) compressionStarted = false
+                    // 未采用新摘要时沿用本轮分支，不能在等待期间切到另一条分支执行工具。
+                    target = if (adopted == null) {
+                        target.afterTools(reply, startNewReply = started)
+                    } else {
+                        replyTargetOf(adopted, regenerateNodeId = null)
+                    }
                     session.replyMessageId.value = target.continuedMessageId
                 }
             } finally {
@@ -827,11 +947,16 @@ class ChatService(
             }
 
             val reason = checkNotNull(finishReason)
+            if (canCompress && reason == AgentFinishReason.Completed && !compressionStarted && !justCompressed) {
+                startAutoCompression(session, turn, midTurn = false)
+            }
             // 等待审批时这一轮还没结束，标题、建议和记忆整理等审批之后再做
             if (reason !is AgentFinishReason.AwaitingApproval) {
                 sessionManager.launchWithSession(conversationId) { generateTitle(conversationId) }
                 sessionManager.launchWithSession(conversationId) { generateSuggestion(conversationId) }
-                if (turn.assistant.enableMemory) memoryConsolidationScheduler.onTurnFinished(session.state.value)
+                if (settings.getAssistantOf(conversation).enableMemory &&
+                    session.state.value.config?.excludeFromMemory != true
+                ) memoryConsolidationScheduler.onTurnFinished(session.state.value)
             }
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
@@ -942,7 +1067,7 @@ class ChatService(
 
             val settings = settingsStore.awaitLoaded()
             // 关掉自动生成后只跳过对话结束时的自动调用，手动重新生成照常执行
-            if (!force && !settings.enableAutoTitle) return@withLoadedSession
+            if (!force && (!settings.enableAutoTitle || !settings.allowsBackgroundHistory(conversation))) return@withLoadedSession
 
             runCatching {
                 val title = metaGenerator.generateTitle(settings, conversation)
@@ -976,6 +1101,7 @@ class ChatService(
                 // 上一轮的建议在这一轮开始时已经清掉了
                 ensureInitialized(session)
                 val incarnation = session.incarnation
+                if (!settings.allowsBackgroundHistory(session.state.value)) return@runCatching
                 val suggestions = metaGenerator.generateSuggestions(settings, session.state.value)
                     ?: return@runCatching
 
@@ -993,15 +1119,7 @@ class ChatService(
 
     // ---- 压缩对话历史 ----
 
-    /**
-     * 开始把上一个检查点之后的消息压缩成摘要检查点，不等它完成。
-     *
-     * 压缩和生成一样在会话的任务槽里跑：聊天页显示压缩中，切换对话、离开页面都不影响，停止生成可以取消；
-     * 失败报告到这个对话的错误里。返回失败只表示没能开始，比如正在生成。
-     *
-     * [keepRecentMessages] 为 0 时压缩全部消息，请求和上一轮对话前缀一致，缓存命中最好；
-     * 大于 0 时最近的这些消息不参与压缩、留在检查点之后，对话已经超出模型上下文、整段发不出去时用来缩小压缩请求。
-     */
+    /** 手动压缩仍支持附加要求和精确保留条数。 */
     suspend fun compressConversation(
         conversationId: Uuid,
         additionalPrompt: String,
@@ -1009,190 +1127,110 @@ class ChatService(
     ): Result<Unit> = runCatching {
         withLoadedSession(conversationId) { session ->
             synchronized(session) {
-                // 生成中的回复还没写完，压缩不到它，检查点也不能插到它前面。
-                // 等审批时允许压缩：保留区可以把待审批的工具留在检查点之后
                 check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
-                launchCompressionJob(
-                    session = session,
-                    additionalPrompt = additionalPrompt,
-                    keepRecentMessages = keepRecentMessages,
-                    clearSuggestions = true,
-                ) { result ->
-                    // 停止生成取消的不算失败，addError 会忽略
-                    result.onFailure { e ->
+                val conversation = session.state.value
+                val snapshot = CompressionSnapshot(
+                    conversation, settingsStore.settingsFlow.value, session.incarnation,
+                    end = conversation.messageNodes.size - keepRecentMessages.coerceAtLeast(0),
+                )
+                check(snapshot.hasNewMessages) {
+                    context.getString(
+                        if (keepRecentMessages > 0) R.string.chat_page_compress_not_enough_messages
+                        else R.string.chat_page_compress_nothing_to_compress
+                    )
+                }
+                check(!snapshot.hasUnfinishedTools) { context.getString(R.string.chat_page_compress_handle_pending_tools) }
+                session.autoCompression.cancel()
+                val job = launchGenerationJob(conversationId, activity = SessionActivity.Compressing) {
+                    session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+                    try {
+                        val summary = summarize(snapshot, additionalPrompt, maxTokens = 4_096)
+                        currentCoroutineContext().ensureActive()
+                        val updated = session.tryUpdate { latest ->
+                            snapshot.insert(latest, settingsStore.settingsFlow.value, session.incarnation, summary)
+                                ?.copy(chatSuggestions = emptyList())
+                        }
+                        checkNotNull(updated) { context.getString(R.string.chat_page_compress_conversation_changed) }
+                        session.flush()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                         addError(e, session.id, title = context.getString(R.string.error_title_compress_conversation))
+                    } finally {
+                        session.processingStatus.value = null
                     }
                 }
+                session.setJob(job, activity = SessionActivity.Compressing)
             }
         }
     }
 
-    /**
-     * 回复结束后上下文占用达到设置的比例时开一个任务自动压缩，返回这个任务；不需要压缩时返回 null。
-     * 上一轮失败或被停止时队列是暂停的，这时不压缩，等用户恢复队列、下一轮结束后再看。
-     */
-    private fun launchAutoCompressIfNeeded(session: ConversationSession): Job? {
+    private fun startAutoCompression(session: ConversationSession, turn: ChatTurnContext, midTurn: Boolean): Boolean =
         synchronized(session) {
-            val settings = settingsStore.settingsFlow.value
-            if (!settings.enableAutoCompress || !session.isInitialized) return null
-            if (!session.canStartNextTurn || session.inbox.state.value.paused) return null
-            val conversation = session.state.value
-            val reply = conversation.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
-            if (reply.id == session.autoCompressedReplyId) return null
-            // 已经压缩过的话检查点在回复之后，这里取到的是 null
-            val model = settings.getChatModelOf(conversation) ?: return null
-            if (!reachesAutoCompressThreshold(model, conversation.lastContextTokens())) return null
-
-            session.autoCompressedReplyId = reply.id
-            return launchCompressionJob(
-                session = session,
-                additionalPrompt = "",
-                keepRecentMessages = 0,
-                // 建议是这一轮刚生成的，自动压缩不清掉
-                clearSuggestions = false,
-            ) { result ->
-                result.onFailure { e ->
+            val latest = session.state.value
+            val current = settingsStore.settingsFlow.value
+            if (latest.messageNodes.lastOrNull()?.currentMessage?.id != session.replyMessageId.value ||
+                current.getChatModelOf(latest) != turn.model || turn.model.findProvider(current.providers) != turn.providerSetting
+            ) return false
+            val limit = current.autoCompressAtTokens ?: return false
+            session.autoCompression.start(
+                settings = { settingsStore.settingsFlow.value },
+                midTurn = midTurn,
+                launchLazy = { block ->
+                    launchGenerationJob(session.id, activity = SessionActivity.Compressing, block = block)
+                },
+                summarize = { snapshot -> summarize(snapshot, additionalPrompt = "", maxTokens = summaryBudget(limit)) },
+                onFailure = { e ->
                     Log.w(TAG, "Auto compression failed", e)
-                    // 这一轮的回复已经完成，压缩失败不暂停队列；取消时 addError 会忽略
                     addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
-                }
-            }
+                },
+            )
         }
-    }
 
-    /**
-     * 开一个压缩任务占住任务槽，调用方须持有会话锁并确认槽是空的。
-     *
-     * 和生成共用任务槽：期间界面显示加载中，新消息照常排队、压缩完再发，停止生成能取消它，
-     * 重新生成会取消它，审批会排在它后面。[onResult] 恰好调用一次，取消时收到 CancellationException。
-     * 失败只交给 [onResult]，任务本身正常结束，免得被当成生成失败暂停收件箱。
-     */
-    private fun launchCompressionJob(
+    private suspend fun summarize(snapshot: CompressionSnapshot, additionalPrompt: String, maxTokens: Int): String =
+        withContext(Dispatchers.IO) {
+            requestFactory.generateCompressionSummary(
+                settings = snapshot.settings,
+                conversation = snapshot.conversation,
+                messages = snapshot.messages,
+                maxTokens = maxTokens,
+                compressPrompt = buildCompressPrompt(
+                    additionalPrompt = additionalPrompt,
+                    locale = Locale.getDefault().displayName,
+                    midTurn = snapshot.midTurn,
+                ),
+            )
+        }
+
+    private suspend fun adoptCompression(
         session: ConversationSession,
-        additionalPrompt: String,
-        keepRecentMessages: Int,
-        clearSuggestions: Boolean,
-        onResult: (Result<Unit>) -> Unit,
-    ): Job {
-        // 成功回调之后、任务结束之前被取消的话完成回调还会再报一次取消，只认第一次
-        val delivered = AtomicBoolean(false)
-        val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
-        val job = launchGenerationJob(conversationId = session.id, activity = SessionActivity.Compressing) {
+        wait: Boolean,
+        expectedReplyId: Uuid? = null,
+    ): Conversation? {
+        val compression = session.autoCompression
+        compression.cancelIfChanged(settingsStore.settingsFlow.value)
+        val job = compression.job ?: return null
+        if (wait && !compression.ready) {
+            session.setActivity(SessionActivity.Compressing)
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                insertCompressionCheckpoint(session, additionalPrompt, keepRecentMessages, clearSuggestions)
-                deliver(Result.success(Unit))
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                deliver(Result.failure(e))
+                job.join()
             } finally {
                 session.processingStatus.value = null
+                if (currentCoroutineContext().isActive) session.setActivity(SessionActivity.Generating)
             }
         }
-        // 包括任务还没进入函数体就被取消的情况
-        job.invokeOnCompletion { cause -> if (cause != null) deliver(Result.failure(cause)) }
-        session.setJob(job, activity = SessionActivity.Compressing)
-        return job
-    }
-
-    private fun reachesAutoCompressThreshold(model: Model, contextTokens: Int?): Boolean {
-        val settings = settingsStore.settingsFlow.value
-        if (!settings.enableAutoCompress || contextTokens == null || model.contextLength <= 0) return false
-        return contextTokens >= model.contextLength * settings.autoCompressThreshold
-    }
-
-    /**
-     * 一轮回复的中途压缩上下文：这时回复里的工具都已经执行完，把到它为止的全部消息压成检查点。
-     * 在生成任务里直接做，任务槽和前台服务一直占着，停止生成同样能取消。
-     *
-     * @return 是否压缩成功；失败时报告错误，这一轮照常继续
-     */
-    private suspend fun compressMidTurn(session: ConversationSession): Boolean {
-        val reply = session.state.value.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT }
-        session.autoCompressedReplyId = reply?.id
-        // 压缩前把已经生成的内容存下来
-        session.finishGeneration()
-        session.setActivity(SessionActivity.Compressing)
-        session.processingStatus.value = context.getString(R.string.chat_page_compressing)
-        return try {
-            insertCompressionCheckpoint(
-                session = session,
-                additionalPrompt = "",
-                keepRecentMessages = 0,
-                clearSuggestions = false,
-                midTurn = true,
-            )
-            true
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.w(TAG, "Mid-turn compression failed", e)
-            addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
-            false
-        } finally {
-            session.processingStatus.value = null
-            // 被取消时任务槽可能已经换成别的任务，不能改它的状态
-            if (currentCoroutineContext().isActive) session.setActivity(SessionActivity.Generating)
+        currentCoroutineContext().ensureActive()
+        val adopted = synchronized(session) {
+            if (expectedReplyId != null && session.state.value.messageNodes.lastOrNull()?.currentMessage?.id != expectedReplyId) {
+                compression.cancel()
+                return null
+            }
+            if (!compression.applyReady(settingsStore.settingsFlow.value)) return null
+            session.state.value
         }
-    }
-
-    /**
-     * 把上一个检查点之后、最近 [keepRecentMessages] 条之前的消息压缩成摘要检查点。
-     * 只在占着任务槽的任务里调用：期间别的生成开始时会先取消它，提交时不用再检查是否在生成。
-     */
-    private suspend fun insertCompressionCheckpoint(
-        session: ConversationSession,
-        additionalPrompt: String,
-        keepRecentMessages: Int,
-        clearSuggestions: Boolean,
-        midTurn: Boolean = false,
-    ) {
-        val conversation = session.state.value
-        val nodes = conversation.messageNodes
-        val checkpointIndex = nodes.indexOfLast { it.currentMessage.isContextCheckpoint }
-        // 压缩范围是 (checkpointIndex, endIndex)，之后的节点原样保留
-        val endIndex = nodes.size - keepRecentMessages.coerceAtLeast(0)
-        // 上一个检查点之后没有可压缩的消息
-        if (endIndex <= checkpointIndex + 1) {
-            throw IllegalStateException(
-                context.getString(
-                    if (keepRecentMessages > 0) {
-                        R.string.chat_page_compress_not_enough_messages
-                    } else {
-                        R.string.chat_page_compress_nothing_to_compress
-                    }
-                )
-            )
-        }
-        // 未完成的工具调用没有结果，请求会被服务端拒绝；压到检查点之前也再不会执行。
-        // 保留区里的不发给压缩请求，压缩后照常留在检查点之后，不用检查
-        check(nodes.subList(checkpointIndex + 1, endIndex).none { node ->
-            node.currentMessage.getTools().any { it.isPending || it.canResumeExecution }
-        }) { context.getString(R.string.chat_page_compress_handle_pending_tools) }
-
-        // 必须和对话用同一个模型、同一套请求组装，才能命中提示词缓存
-        val turn = requestFactory.createContext(settingsStore.awaitLoaded(), conversation)
-        val summary = requestFactory.generateCompressionSummary(
-            turn = turn,
-            messages = conversation.currentMessages.take(endIndex),
-            compressPrompt = buildCompressPrompt(
-                additionalPrompt = additionalPrompt,
-                locale = Locale.getDefault().displayName,
-                midTurn = midTurn,
-            ),
-        )
-
-        // 原消息原样保留，摘要插在压缩范围的最后一条消息之后。摘要生成期间对话可能已变化，
-        // 因此按节点定位插入到最新状态。
-        session.update { latest ->
-            val updated = latest.insertContextCheckpoint(
-                afterNodeId = nodes[endIndex - 1].id,
-                summary = summary,
-            ) ?: throw IllegalStateException(
-                context.getString(R.string.chat_page_compress_conversation_changed)
-            )
-            if (clearSuggestions) updated.copy(chatSuggestions = emptyList()) else updated
-        }
-        session.flush()
+        saveTurnCheckpoint(session)
+        return adopted
     }
 
     // ---- 聊天页配置 ----
@@ -1280,6 +1318,37 @@ class ChatService(
     }
 
     // 工作目录和配置一起按列落库；还没落过库的新会话先留在内存里，发出第一条消息时一起写入
+    suspend fun setWorkMode(conversationId: Uuid, workspaceId: Uuid?) {
+        withLoadedSession(conversationId) { session ->
+            val settings = settingsStore.awaitLoaded()
+            session.updateMetadata(
+                transform = { it.withWorkMode(settings, workspaceId) },
+                persist = conversationRepo::updateConversationConfig,
+            )
+        }
+    }
+
+    suspend fun setMemoryExclusion(conversationId: Uuid, excluded: Boolean) {
+        withLoadedSession(conversationId) { session ->
+            val settings = settingsStore.awaitLoaded()
+            session.updateMetadata(
+                transform = { it.withMemoryExclusion(settings, excluded) },
+                persist = conversationRepo::updateConversationConfig,
+            )
+        }
+    }
+
+    suspend fun recordDocument(conversationId: Uuid, document: WorkDocument) {
+        withLoadedSession(conversationId) { session ->
+            session.updateMetadata(
+                transform = { latest ->
+                    latest.copy(config = latest.config?.copy(lastDocument = document))
+                },
+                persist = conversationRepo::updateConversationConfig,
+            )
+        }
+    }
+
     suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {
         withLoadedSession(conversationId) { session ->
             session.updateMetadata(
@@ -1439,7 +1508,7 @@ class ChatService(
         session.inbox.state.value.messages.forEach { queued ->
             (session.inbox.remove(queued.id) as? QueuedMessage)?.let(::cleanupQueuedAttachments)
         }
-        session.inbox.takeNotices()
+        session.inbox.clearNotices()
     }
 
     // ---- 翻译消息 ----
@@ -1508,7 +1577,7 @@ class ChatService(
         val source = withLoadedSession(conversationId) { it.state.value }
         val existingTitles = conversationRepo.getTitlesOfAssistant(source.assistantId)
         val fork = source.fork(messageId, existingTitles, copyFile = ::copyChatFile)
-            ?: throw NotFoundException("Message not found")
+            ?: throw ChatItemNotFoundException("Message not found")
         // 新会话直接落库，打开时再从数据库加载
         val forkConversation = conversationStore.prepareWrite()(fork)
         conversationRepo.insertConversation(forkConversation)
@@ -1526,9 +1595,9 @@ class ChatService(
     ) {
         mutate(conversationId) { conversation ->
             val targetNode = conversation.messageNodes.firstOrNull { it.id == nodeId }
-                ?: throw NotFoundException("Message node not found")
+                ?: throw ChatItemNotFoundException("Message node not found")
             if (selectIndex !in targetNode.messages.indices) {
-                throw BadRequestException("Invalid selectIndex")
+                throw ChatSelectionException("Invalid selectIndex")
             }
             if (targetNode.selectIndex == selectIndex) return@mutate conversation
             conversation.selectBranch(nodeId, selectIndex)
@@ -1548,7 +1617,7 @@ class ChatService(
     ) {
         mutate(conversationId) { conversation ->
             conversation.deleteMessage(messageId)
-                ?: if (failIfMissing) throw NotFoundException("Message not found") else conversation
+                ?: if (failIfMissing) throw ChatItemNotFoundException("Message not found") else conversation
         }
     }
 

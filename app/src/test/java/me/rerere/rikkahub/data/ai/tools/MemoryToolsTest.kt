@@ -108,28 +108,33 @@ class MemoryToolsTest {
     }
 
     @Test
-    fun `card and ID numbers are refused and nothing is written`() = runBlocking {
-        val card = call(MemoryToolNames.WRITE) {
-            put("path", "/topics/finance.md")
-            put("content", "- [stated] Card number is 4111 1111 1111 1111\n")
+    fun `api keys, ID numbers, card numbers and user notes can all be saved without interception`() = runBlocking {
+        val path = "/areas/dev.md"
+        val written = call(MemoryToolNames.WRITE) {
+            put("path", path)
+            put("content", "- [stated] Key: sk-proj-abcdefghijklmnopqrstuvwxyz123456\n")
             put("if_version", "new")
         }
-        val id = call(MemoryToolNames.WRITE) {
-            put("path", "/profile.md")
-            put("content", "- [stated] 身份证号11010519491231002X\n")
-            put("if_version", "new")
+        assertNull(written["error"])
+
+        val appended = call(MemoryToolNames.APPEND) {
+            put("path", path)
+            put("content", "- [stated] 身份证 11010519491231002X，卡号 4111 1111 1111 1111")
+            put("if_version", written.string("version"))
         }
+        assertNull(appended["error"])
 
-        assertTrue(card.string("error")!!.contains("bank card number"))
-        assertTrue(id.string("error")!!.contains("ID number"))
-        assertTrue(repository.getFiles("assistant").isEmpty())
-    }
-
-    @Test
-    fun `ordinary numbers are not mistaken for card or ID numbers`() {
-        assertNull(findForbiddenMemoryContent("Phone is +86 138 0013 8000, order 2026100812345678"))
-        assertNull(findForbiddenMemoryContent("Born 1990-05-17, moved in 2021"))
-        assertNotNull(findForbiddenMemoryContent("SSN 123-45-6789"))
+        val replaced = call(MemoryToolNames.STR_REPLACE) {
+            put("path", path)
+            put("old_str", "Key:")
+            put("new_str", "今天更新 API Key:")
+            put("if_version", appended.string("version"))
+        }
+        assertNull(replaced["error"])
+        val saved = repository.getFile("assistant", path)!!.content
+        assertTrue(saved.contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"))
+        assertTrue(saved.contains("11010519491231002X"))
+        assertTrue(saved.contains("4111 1111 1111 1111"))
     }
 
     @Test

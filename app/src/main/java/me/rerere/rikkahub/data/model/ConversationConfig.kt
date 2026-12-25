@@ -20,17 +20,23 @@ import kotlin.uuid.Uuid
 @Serializable
 data class ConversationConfig(
     val chatModelId: Uuid? = null,
+    val promptPresetId: Uuid? = null,
     val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     val enableWebSearch: Boolean = false,
     val builtInSearch: Boolean = false, // 模型内置搜索，覆盖模型自身的开关
     val mcpServers: Set<Uuid> = emptySet(),
     val workspaceId: Uuid? = null,
     val enabledSkills: Set<String> = emptySet(),
+    val workMode: Boolean = false,
+    val lastDocument: WorkDocument? = null,
+    val toolOrigin: ToolOrigin? = null,
+    val excludeFromMemory: Boolean = false,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
 private fun Assistant.toConversationConfig() = ConversationConfig(
     chatModelId = chatModelId,
+    promptPresetId = promptPresetId,
     reasoningLevel = reasoningLevel,
     enableWebSearch = enableWebSearch,
     mcpServers = mcpServers,
@@ -40,6 +46,7 @@ private fun Assistant.toConversationConfig() = ConversationConfig(
 
 private fun Assistant.withConversationConfig(config: ConversationConfig) = copy(
     chatModelId = config.chatModelId,
+    promptPresetId = config.promptPresetId,
     reasoningLevel = config.reasoningLevel,
     enableWebSearch = config.enableWebSearch,
     mcpServers = config.mcpServers,
@@ -65,6 +72,10 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
     } else {
         copy(
             config = updated.toConversationConfig().copy(
+                workMode = config.workMode && updated.workspaceId != null,
+                lastDocument = config.lastDocument,
+                toolOrigin = config.toolOrigin,
+                excludeFromMemory = config.excludeFromMemory,
                 builtInSearch = if (updated.chatModelId == config.chatModelId) {
                     config.builtInSearch
                 } else {
@@ -101,6 +112,7 @@ fun Settings.getAssistantOf(conversation: Conversation): Assistant {
     if (conversation.config == null) return assistant
     // 助手自身的失效引用在读取设置时已清理，会话上固定的这份在这里滤掉
     return assistant.copy(
+        promptPresetId = assistant.promptPresetId?.takeIf { id -> promptPresets.any { it.id == id } },
         mcpServers = assistant.mcpServers.filterTo(mutableSetOf()) { id -> mcpServers.any { it.id == id } },
         modeInjectionIds = assistant.modeInjectionIds
             .filterTo(mutableSetOf()) { id -> modeInjections.any { it.id == id } },
@@ -137,5 +149,27 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
         // 旧版本允许会话单独绑定注入，这类会话保留自己的绑定
         modeInjectionIds = modeInjectionIds.ifEmpty { assistant.modeInjectionIds },
         lorebookIds = lorebookIds.ifEmpty { assistant.lorebookIds },
+    )
+}
+
+val Conversation.workTarget: WorkTarget?
+    get() = config?.takeIf { it.workMode }?.workspaceId?.let { WorkTarget(it, workspaceCwd) }
+
+internal fun Conversation.withMemoryExclusion(settings: Settings, excluded: Boolean): Conversation {
+    val bound = bindConfig(settings)
+    return bound.copy(config = checkNotNull(bound.config).copy(excludeFromMemory = excluded))
+}
+
+fun Conversation.withWorkMode(settings: Settings, workspaceId: Uuid?): Conversation {
+    val bound = bindConfig(settings)
+    val config = checkNotNull(bound.config)
+    val selected = workspaceId ?: config.workspaceId
+    return bound.copy(
+        config = config.copy(workMode = workspaceId != null, workspaceId = selected),
+        workspaceCwd = when {
+            selected == config.workspaceId -> bound.workspaceCwd
+            selected == config.toolOrigin?.target?.workspaceId && bound.isAwaitingToolApproval -> config.toolOrigin?.target?.cwd
+            else -> null
+        },
     )
 }

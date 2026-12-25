@@ -256,7 +256,7 @@ class FilesManager(
     }
 
     fun getImagesDir(): File {
-        val dir = context.filesDir.resolve("images")
+        val dir = context.filesDir.resolve(FileFolders.IMAGES)
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -519,6 +519,7 @@ object FileFolders {
     const val SKILLS = "skills"
     const val BUILTIN_SKILLS = "builtin_skills"
     const val FONTS = "fonts"
+    const val IMAGES = "images"
     const val TOOL_OUTPUTS = "tool_outputs"
     const val MEDIA_CREATION = "media_creation"
     const val CHAT_DRAFTS = "chat_drafts"

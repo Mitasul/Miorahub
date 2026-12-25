@@ -53,7 +53,8 @@ internal class MyWebViewClient(private val state: WebViewState) : WebViewClient(
         view: WebView,
         request: WebResourceRequest
     ): WebResourceResponse? {
-        return WebViewLocalAssets.intercept(view.context.applicationContext, request.url)
+        return state.requestInterceptor?.invoke(request)
+            ?: WebViewLocalAssets.intercept(view.context.applicationContext, request.url)
             ?: super.shouldInterceptRequest(view, request)
     }
 
@@ -259,6 +260,7 @@ class WebViewState(
 
     // --- Settings ---
     var javaScriptEnabled: Boolean by mutableStateOf(true) // Example setting
+    var requestInterceptor: ((WebResourceRequest) -> WebResourceResponse?)? = null
 
     // --- WebView Instance ---
     // Hold the WebView instance internally to perform actions.

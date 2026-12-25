@@ -369,6 +369,51 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `usage follows the last checkpoint included in the actual request`() = runTest {
+        val checkpoint = UIMessage.user("context").copy(isContextCheckpoint = true)
+        val previous = UIMessage.user("older").copy(isContextCheckpoint = true)
+        provider.stream {
+            text("ok")
+            usage(1200, 20)
+            finish()
+        }
+        val reply = runToEnd(request(messages = listOf(previous, checkpoint, UIMessage.user("go")))).finished().message
+        assertEquals(checkpoint.id, reply.usageCheckpointId)
+        assertEquals(1220, reply.contextTokens())
+    }
+
+    @Test
+    fun `background handoff keeps tool results in history and writes subsequent steps to a fresh message`() = runTest {
+        var executions = 0
+        val search = tool("search") {
+            executions++
+            ok()
+        }
+        provider.stream {
+            toolCall("call-1", "search")
+            finish()
+        }
+        val pausing = object : AgentHooks by hooks {
+            override suspend fun shouldPause(message: UIMessage) = true
+        }
+        val paused = runToEnd(request(tools = listOf(search)), pausing).finished().message
+        provider.stream {
+            text("done")
+            finish()
+        }
+        val history = listOf(UIMessage.user("hi"), paused)
+        val next = runToEnd(request(messages = history, tools = listOf(search)).copy(continueLastAssistant = false))
+            .finished().message
+
+        assertEquals(history, hooks.prepared.last())
+        assertTrue(paused.tool("call-1").isExecuted)
+        assertEquals(1, executions)
+        assertFalse(paused.id == next.id)
+        assertTrue(next.getTools().isEmpty())
+        assertEquals(listOf("done"), next.texts())
+    }
+
+    @Test
     fun `step limit ends the run after the last request's tools are executed`() = runTest {
         provider.stream {
             toolCall("call-1", "search")

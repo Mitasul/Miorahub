@@ -99,6 +99,7 @@ import me.rerere.rikkahub.ui.pages.chat.ChatPage
 import me.rerere.rikkahub.ui.pages.debug.DebugPage
 import me.rerere.rikkahub.ui.pages.extensions.ExtensionsPage
 import me.rerere.rikkahub.ui.pages.extensions.PromptPage
+import me.rerere.rikkahub.ui.pages.extensions.PromptTab
 import me.rerere.rikkahub.ui.pages.extensions.QuickMessagesPage
 import me.rerere.rikkahub.ui.pages.extensions.skills.SkillDetailPage
 import me.rerere.rikkahub.ui.pages.memory.MemoryFilePage
@@ -140,7 +141,6 @@ import me.rerere.rikkahub.ui.pages.setting.SettingSearchPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMediaPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMediaProviderDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSpeechPage
-import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.quickstart.QuickStartPage
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerPage
 import me.rerere.rikkahub.ui.pages.stats.StatsPage
@@ -445,7 +445,7 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.AssistantMemory> { key ->
-                                AssistantMemoryPage(key.id)
+                                AssistantMemoryPage(key.id, key.openSettings)
                             }
 
                             entry<Screen.MemoryFile> { key ->
@@ -583,10 +583,6 @@ class RouteActivity : ComponentActivity() {
                                 SettingFilesPage()
                             }
 
-                            entry<Screen.SettingWeb> {
-                                SettingWebPage()
-                            }
-
                             entry<Screen.Debug> {
                                 DebugPage()
                             }
@@ -603,8 +599,8 @@ class RouteActivity : ComponentActivity() {
                                 QuickMessagesPage()
                             }
 
-                            entry<Screen.Prompts> {
-                                PromptPage()
+                            entry<Screen.Prompts> { key ->
+                                PromptPage(initialTab = key.initialTab, assistantId = key.assistantId)
                             }
 
                             entry<Screen.Skills> {
@@ -616,7 +612,7 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.WorkspaceDetail> { key ->
-                                WorkspaceDetailPage(key.id)
+                                WorkspaceDetailPage(key.id, key.showFiles)
                             }
 
                             entry<Screen.WorkspaceTerminal> { key ->
@@ -743,7 +739,7 @@ sealed interface Screen : NavKey {
     data class AssistantPrompt(val id: String) : Screen
 
     @Serializable
-    data class AssistantMemory(val id: String) : Screen
+    data class AssistantMemory(val id: String, val openSettings: Boolean = false) : Screen
 
     /** 记忆库 [memoryId] 里的一个文件，[path] 为 null 时新建 */
     @Serializable
@@ -843,9 +839,6 @@ sealed interface Screen : NavKey {
     data object SettingFiles : Screen
 
     @Serializable
-    data object SettingWeb : Screen
-
-    @Serializable
     data object Debug : Screen
 
     @Serializable
@@ -858,7 +851,10 @@ sealed interface Screen : NavKey {
     data object QuickMessages : Screen
 
     @Serializable
-    data object Prompts : Screen
+    data class Prompts(
+        val initialTab: PromptTab = PromptTab.PRESETS,
+        val assistantId: String? = null,
+    ) : Screen
 
     @Serializable
     data object Skills : Screen
@@ -867,7 +863,7 @@ sealed interface Screen : NavKey {
     data object Workspaces : Screen
 
     @Serializable
-    data class WorkspaceDetail(val id: String) : Screen
+    data class WorkspaceDetail(val id: String, val showFiles: Boolean = false) : Screen
 
     @Serializable
     data class WorkspaceTerminal(val id: String) : Screen

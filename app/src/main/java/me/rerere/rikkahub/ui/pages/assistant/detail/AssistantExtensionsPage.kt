@@ -31,6 +31,8 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ExtensionTab
 import me.rerere.rikkahub.ui.components.ui.PagerTabs
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.pages.extensions.PromptPresetPanel
+import me.rerere.rikkahub.ui.pages.extensions.PromptTab
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -80,8 +82,16 @@ fun AssistantExtensionsPage(id: String) {
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
-                when (page) {
-                    0 -> {
+                when (ExtensionTab.entries[page]) {
+                    ExtensionTab.PRESETS -> if (!settings.init && assistant.id.toString() == id) {
+                        PromptPresetPanel(
+                            settings = settings,
+                            assistant = assistant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+
+                    ExtensionTab.QUICK_MESSAGES -> {
                         if (settings.quickMessages.isEmpty()) {
                             ExtensionEmptyState(
                                 message = stringResource(R.string.assistant_extensions_page_empty_quick_messages),
@@ -105,12 +115,12 @@ fun AssistantExtensionsPage(id: String) {
                         }
                     }
 
-                    1 -> {
+                    ExtensionTab.MODE_INJECTIONS -> {
                         if (settings.modeInjections.isEmpty()) {
                             ExtensionEmptyState(
                                 message = stringResource(R.string.assistant_extensions_page_empty_mode_injections),
                                 buttonText = stringResource(R.string.assistant_extensions_page_goto_prompts),
-                                onAction = { navController.navigate(Screen.Prompts) },
+                                onAction = { navController.navigate(Screen.Prompts(PromptTab.MODE_INJECTIONS, id)) },
                                 icon = ExtensionTab.MODE_INJECTIONS.icon,
                             )
                         } else {
@@ -124,17 +134,17 @@ fun AssistantExtensionsPage(id: String) {
                                     else assistant.modeInjectionIds - injId
                                     vm.update(assistant.copy(modeInjectionIds = newIds))
                                 },
-                                onManage = { navController.navigate(Screen.Prompts) },
+                                onManage = { navController.navigate(Screen.Prompts(PromptTab.MODE_INJECTIONS, id)) },
                             )
                         }
                     }
 
-                    2 -> {
+                    ExtensionTab.LOREBOOKS -> {
                         if (settings.lorebooks.isEmpty()) {
                             ExtensionEmptyState(
                                 message = stringResource(R.string.assistant_extensions_page_empty_lorebooks),
                                 buttonText = stringResource(R.string.assistant_extensions_page_goto_prompts),
-                                onAction = { navController.navigate(Screen.Prompts) },
+                                onAction = { navController.navigate(Screen.Prompts(PromptTab.LOREBOOKS, id)) },
                                 icon = ExtensionTab.LOREBOOKS.icon,
                             )
                         } else {
@@ -148,12 +158,12 @@ fun AssistantExtensionsPage(id: String) {
                                     else assistant.lorebookIds - injId
                                     vm.update(assistant.copy(lorebookIds = newIds))
                                 },
-                                onManage = { navController.navigate(Screen.Prompts) },
+                                onManage = { navController.navigate(Screen.Prompts(PromptTab.LOREBOOKS, id)) },
                             )
                         }
                     }
 
-                    3 -> {
+                    ExtensionTab.SKILLS -> {
                         if (skills.isEmpty()) {
                             ExtensionEmptyState(
                                 message = stringResource(R.string.assistant_extensions_page_empty_skills),

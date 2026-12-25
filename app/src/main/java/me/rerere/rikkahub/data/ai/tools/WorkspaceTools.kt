@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -12,6 +13,7 @@ import me.rerere.ai.ui.DiffMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.relativeHtmlPath
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
@@ -27,18 +29,33 @@ import kotlin.uuid.Uuid
 private const val SHELL_TIMEOUT_MAX_SECONDS = 600L
 private const val MAX_READ_FILE_BYTES = 8L * 1024 * 1024
 
+const val WORKSPACE_YOLO_KEY = "__yolo__"
+
 val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
+    "workspace_list_files" to false,
+    "workspace_search_files" to false,
     "workspace_read_file" to false,
     "workspace_write_file" to false,
     "workspace_edit_file" to false,
+    "workspace_mkdir" to false,
+    "workspace_move_file" to false,
+    "workspace_delete_file" to true,
     "workspace_shell" to true,
 )
 
 /** 直接写文件的工具, 只在支持 [WorkspaceCapabilities.fileWriteTools] 的工作区提供 */
 val WorkspaceFileWriteToolNames: Set<String> = setOf("workspace_write_file", "workspace_edit_file")
 
-fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
-    overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
+fun isWorkspaceYoloEnabled(overrides: Map<String, Boolean>): Boolean =
+    overrides[WORKSPACE_YOLO_KEY] == true
+
+fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean {
+    if (isWorkspaceYoloEnabled(overrides)) return false
+    return overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
+}
+
+fun isWorkspaceToolAutoApproved(name: String, overrides: Map<String, Boolean>): Boolean =
+    !resolveWorkspaceToolApproval(name, overrides)
 
 suspend fun createWorkspaceTools(
     workspaceId: String?,
@@ -51,19 +68,20 @@ suspend fun createWorkspaceTools(
     val layout = workspaceRepository.layout(workspaceId) ?: return emptyList()
     val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
     val approvalOverrides = workspace.toolApprovalOverrides()
+    val yolo = isWorkspaceYoloEnabled(approvalOverrides)
     fun needsApproval(name: String) = resolveWorkspaceToolApproval(name, approvalOverrides)
 
     val shellCwd = cwd?.let(layout::relativeToWorkspace)
     // 后台命令按会话归属, 没有会话时不提供
     val background = backgroundShellManager
         ?.takeIf { workspace.capabilities().backgroundShell }
-        ?.let { manager -> conversationId?.let { BackgroundShell(manager, it) } }
+        ?.let { manager -> conversationId?.let { BackgroundShell(manager, it, workspaceId) } }
 
     return buildList {
         add(createReadFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
         if (workspace.capabilities().fileWriteTools) {
-            add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
-            add(createEditFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
+            add(createWriteFileTool(workspaceId, layout, yolo, ::needsApproval, workspaceRepository))
+            add(createEditFileTool(workspaceId, layout, yolo, ::needsApproval, workspaceRepository))
         }
         add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, shellCwd, background))
         if (background != null) {
@@ -122,6 +140,7 @@ private fun createReadFileTool(
 private fun createWriteFileTool(
     workspaceId: String,
     layout: WorkspaceLayout,
+    yolo: Boolean,
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
@@ -146,20 +165,21 @@ private fun createWriteFileTool(
             required = listOf("path", "text"),
         )
     },
-    needsApproval = { needsApproval("workspace_write_file") || it.pathOutsideWritableRoots(layout, "path") },
+    needsApproval = { !yolo && (needsApproval("workspace_write_file") || it.pathOutsideWritableRoots(layout, "path")) },
     execute = {
         val params = it.jsonObject
         val path = params.absolutePath("path")
         val text = params.string("text") ?: error("text is required")
         val overwrite = params["overwrite"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
         val entry = workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite)
-        listOf(UIMessagePart.Text(entry.toJson().toString()))
+        listOf(UIMessagePart.Text(entry.toJson().toString(), layout.outputMetadata(entry.path)))
     },
 )
 
 private fun createEditFileTool(
     workspaceId: String,
     layout: WorkspaceLayout,
+    yolo: Boolean,
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
@@ -190,7 +210,7 @@ private fun createEditFileTool(
             required = listOf("path", "old_text", "new_text"),
         )
     },
-    needsApproval = { needsApproval("workspace_edit_file") || it.pathOutsideWritableRoots(layout, "path") },
+    needsApproval = { !yolo && (needsApproval("workspace_edit_file") || it.pathOutsideWritableRoots(layout, "path")) },
     execute = {
         val params = it.jsonObject
         val path = params.absolutePath("path")
@@ -206,7 +226,9 @@ private fun createEditFileTool(
         } catch (e: IllegalArgumentException) {
             error("${e.message} (path: $path)")
         }
-        val entry = workspaceRepository.writeAbsoluteText(workspaceId, path, result.updated, overwrite = true)
+        val entry = workspaceRepository.writeAbsoluteText(
+            workspaceId, path, result.updated, overwrite = true, expectedText = original,
+        )
         val diff = generateUnifiedDiff(original, result.updated, entry.path)
         listOf(
             UIMessagePart.Text(
@@ -218,13 +240,25 @@ private fun createEditFileTool(
                     put("updatedAt", entry.updatedAt)
                 }.toString(),
                 // diff 存入 metadata 供 UI 渲染 diff view, 不会随工具结果发送给 API
-                metadata = diff?.let { d -> DiffMetadata(diff = d).toMetadata() },
+                metadata = layout.outputMetadata(entry.path, diff?.let { DiffMetadata(diff = it).toMetadata() }),
             )
         )
     },
 )
 
-private class BackgroundShell(val manager: BackgroundShellManager, val conversationId: Uuid)
+private fun WorkspaceLayout.outputMetadata(path: String, diff: JsonObject? = null): JsonObject? {
+    val relative = relativeHtmlPath(workspaceDir, path) ?: return diff
+    return buildJsonObject {
+        diff?.forEach { (key, value) -> put(key, value) }
+        put("projectOutput", relative)
+    }
+}
+
+private class BackgroundShell(
+    val manager: BackgroundShellManager,
+    val conversationId: Uuid,
+    val workspaceId: String,
+)
 
 private fun createShellTool(
     workspaceId: String,
@@ -359,7 +393,7 @@ private fun createShellOutputTool(background: BackgroundShell) = Tool(
         val taskId = params.string("task_id") ?: error("task_id is required")
         val waitMillis = (params.string("wait")?.toLongOrNull() ?: 0L)
             .coerceIn(0L, SHELL_TIMEOUT_MAX_SECONDS) * 1_000L
-        val result = background.manager.readOutput(background.conversationId, taskId, waitMillis)
+        val result = background.manager.readOutput(background.conversationId, background.workspaceId, taskId, waitMillis)
         listOf(
             UIMessagePart.Text(
                 result.task.toJson {
@@ -390,7 +424,7 @@ private fun createShellKillTool(background: BackgroundShell) = Tool(
     },
     execute = {
         val taskId = it.jsonObject.string("task_id") ?: error("task_id is required")
-        val task = background.manager.kill(background.conversationId, taskId)
+        val task = background.manager.kill(background.conversationId, background.workspaceId, taskId)
         listOf(UIMessagePart.Text(task.toJson().toString()))
     },
 )

@@ -69,24 +69,18 @@ internal fun Conversation.withNodeFavorite(nodeId: Uuid, favorite: Boolean): Con
  * 当前分支里没有这个还在等待审批的工具调用时返回 null，用来忽略重复点击和对已完成或非当前分支工具的过期审批。
  */
 internal fun Conversation.withToolApproval(toolCallId: String, approvalState: ToolApprovalState): Conversation? {
-    if (currentMessages.none { message ->
-            message.getTools().any { it.toolCallId == toolCallId && it.isPending }
-        }) {
-        return null
-    }
-    return copy(
-        messageNodes = messageNodes.map { node ->
-            node.copy(messages = node.messages.map { message ->
-                message.copy(parts = message.parts.map { part ->
-                    if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
-                        part.copy(approvalState = approvalState)
-                    } else {
-                        part
-                    }
-                })
-            })
+    val node = messageNodes.lastOrNull { node ->
+        node.currentMessage.getTools().any { it.toolCallId == toolCallId && it.isPending }
+    } ?: return null
+    val message = node.currentMessage
+    val updated = message.copy(parts = message.parts.map { part ->
+        if (part is UIMessagePart.Tool && part.toolCallId == toolCallId && part.isPending) {
+            part.copy(approvalState = approvalState)
+        } else {
+            part
         }
-    )
+    })
+    return upsertMessage(node.id, updated)
 }
 
 /**

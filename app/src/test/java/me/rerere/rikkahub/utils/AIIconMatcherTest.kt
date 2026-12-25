@@ -7,6 +7,13 @@ import org.junit.Test
 class AIIconMatcherTest {
 
     @Test
+    fun `miorahub and auto models match miorahub icon`() {
+        listOf("Miorahub", "Miora", "auto").forEach { name ->
+            assertEquals(name, "miorahub.svg", computeAIIconByName(name))
+        }
+    }
+
+    @Test
     fun `sean ai provider and rumeng models match sean ai icon`() {
         listOf(
             "Sean AI",

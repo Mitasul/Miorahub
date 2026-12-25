@@ -38,6 +38,18 @@ class MemoryPromptTest {
     }
 
     @Test
+    fun readOnlyTurnsDoNotReceiveEditingInstructions() {
+        val prompt = buildMemoryPrompt(listOf(profile, food), canEdit = false)
+        assertTrue("read-only" in prompt)
+        assertTrue("memory_read" in prompt)
+        assertFalse("memory_write" in prompt)
+        assertFalse("<memory_format>" in prompt)
+        assertTrue("- [stated] Name is Lin" in prompt)
+        assertFalse("conversation_search" in buildMemoryConsolidationPrompt(false))
+        assertFalse("conversation_read" in buildMemoryConsolidationPrompt(true))
+    }
+
+    @Test
     fun `missing files are shown as empty and creatable`() {
         val prompt = buildMemoryPrompt(emptyList())
 

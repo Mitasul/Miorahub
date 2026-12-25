@@ -326,7 +326,7 @@ class OpenRouterMediaGenerationProviderTest {
             requests.map { "${it.method} ${it.url}" },
         )
         assertTrue(requests.all { it.header("Authorization") == "Bearer key" })
-        assertEquals("RikkaHub", requests.first().header("X-Title"))
+        assertEquals("Miorahub", requests.first().header("X-Title"))
         assertEquals(JsonPrimitive("google/veo-3.1"), parse(requests[1].bodyAsString())["model"])
     }
 
@@ -386,7 +386,7 @@ class OpenRouterMediaGenerationProviderTest {
         requests.forEach { request ->
             assertEquals("relay", request.header("X-Relay-Token"))
             assertEquals(listOf("Bearer override"), request.headers("Authorization"))
-            assertEquals("RikkaHub", request.header("X-Title"))
+            assertEquals("Miorahub", request.header("X-Title"))
         }
     }
 

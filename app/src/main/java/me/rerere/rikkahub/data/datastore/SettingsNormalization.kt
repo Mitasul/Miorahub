@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.datastore
 
+import me.rerere.search.SearchServiceOptions
+
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
     withBuiltInDefaults().withoutInvalidReferences().withValuesInRange()
@@ -30,10 +32,12 @@ internal fun Settings.withBuiltInDefaults(): Settings {
     // 内置助手可以删除，只在一个都不剩时补回，不按 id 逐个补齐
     val assistants = this.assistants.ifEmpty { DEFAULT_ASSISTANTS }
     val ttsProviders = this.ttsProviders.ifEmpty { DEFAULT_TTS_PROVIDERS }
+    val searchServices = this.searchServices.ifEmpty { listOf(SearchServiceOptions.DEFAULT) }
     return copy(
         providers = providers,
         assistants = assistants,
         ttsProviders = ttsProviders,
+        searchServices = searchServices,
     )
 }
 
@@ -57,6 +61,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
         },
         assistants = settings.assistants.distinctBy { it.id }.map { assistant ->
             assistant.copy(
+                promptPresetId = assistant.promptPresetId?.takeIf { id -> settings.promptPresets.any { it.id == id } },
                 // 过滤掉不存在的 MCP 服务器 ID
                 mcpServers = assistant.mcpServers.filter { serverId ->
                     serverId in validMcpServerIds
@@ -82,6 +87,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
             ?: asrProviders.firstOrNull()?.id,
         favoriteModels = settings.favoriteModels.filter { it in validModelIds }.distinct(),
         modeInjections = settings.modeInjections.distinctBy { it.id },
+        promptPresets = settings.promptPresets.distinctBy { it.id },
         lorebooks = settings.lorebooks.distinctBy { it.id },
         quickMessages = settings.quickMessages.distinctBy { it.id },
     )
@@ -91,8 +97,10 @@ internal fun Settings.withoutInvalidReferences(): Settings {
 private fun Settings.withValuesInRange(): Settings = copy(
     searchServiceSelected = searchServiceSelected.coerceIn(0, (searchServices.size - 1).coerceAtLeast(0)),
     defaultTTSPlaybackSpeed = defaultTTSPlaybackSpeed.coerceIn(0.5f, 2.0f),
-    autoCompressThreshold = autoCompressThreshold.coerceIn(AUTO_COMPRESS_THRESHOLD_RANGE),
+    autoCompressAtK = autoCompressAtK.coerceIn(AUTO_COMPRESS_K_RANGE),
 )
 
-/** 自动压缩触发比例的可选范围，设置页的滑块也用它 */
-val AUTO_COMPRESS_THRESHOLD_RANGE = 0.5f..0.95f
+internal val AUTO_COMPRESS_K_RANGE = 1..(Int.MAX_VALUE / 1_000)
+
+internal val Settings.autoCompressAtTokens: Int?
+    get() = if (enableAutoCompress) autoCompressAtK.coerceIn(AUTO_COMPRESS_K_RANGE) * 1_000 else null

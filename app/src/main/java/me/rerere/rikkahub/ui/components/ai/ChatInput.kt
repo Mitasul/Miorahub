@@ -143,10 +143,12 @@ fun ChatInput(
     onFinishEditQueuedMessage: (Uuid, List<UIMessagePart>?) -> Unit = { _, _ -> },
     onResumeMessageQueue: () -> Unit = {},
     runningBackgroundTasks: Int = 0,
+    hasBackgroundTasks: Boolean = false,
     onShowBackgroundTasks: () -> Unit = {},
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
+    workspaceBar: @Composable () -> Unit = {},
 ) {
     val toaster = LocalToaster.current
     val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -232,6 +234,7 @@ fun ChatInput(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            workspaceBar()
             MessageQueuePanel(
                 state = messageQueue,
                 onRemove = onRemoveQueuedMessage,
@@ -300,8 +303,8 @@ fun ChatInput(
                                 // Model Picker
                                 ModelSelectorButton(
                                     state = modelListState,
-                                    onlyIcon = true,
-                                    modifier = Modifier,
+                                    onlyIcon = false,
+                                    modifier = Modifier.widthIn(max = 156.dp),
                                 )
 
                                 // Reasoning
@@ -316,7 +319,7 @@ fun ChatInput(
                                 }
                             }
 
-                            if (runningBackgroundTasks > 0) {
+                            if (runningBackgroundTasks > 0 || hasBackgroundTasks) {
                                 BackgroundTasksButton(
                                     running = runningBackgroundTasks,
                                     onClick = onShowBackgroundTasks,
@@ -442,16 +445,22 @@ private fun BackgroundTasksButton(
     BadgedBox(
         modifier = Modifier.padding(horizontal = 5.dp),
         badge = {
-            Badge(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) { Text(running.toString()) }
+            if (running > 0) {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) { Text(running.toString()) }
+            }
         },
     ) {
         ActionIconButton(onClick = onClick) {
             Icon(
                 imageVector = HugeIcons.ComputerTerminal01,
-                contentDescription = stringResource(R.string.background_tasks_running, running),
+                contentDescription = if (running > 0) {
+                    stringResource(R.string.background_tasks_running, running)
+                } else {
+                    stringResource(R.string.background_tasks_title)
+                },
             )
         }
     }

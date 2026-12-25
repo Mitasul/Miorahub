@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Book01
+import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Puzzle
 import me.rerere.hugeicons.stroke.Zap
@@ -26,17 +27,22 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMetadata
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.ai.LorebooksContent
 import me.rerere.rikkahub.ui.components.ai.ModeInjectionsContent
 import me.rerere.rikkahub.ui.components.ai.QuickMessagesContent
 import me.rerere.rikkahub.ui.components.ai.SkillsContent
+import me.rerere.rikkahub.ui.pages.extensions.PromptPresetPanel
+import me.rerere.rikkahub.ui.pages.extensions.PromptTab
 import org.koin.compose.koinInject
+import kotlin.uuid.Uuid
 
 internal enum class ExtensionTab(
     override val icon: ImageVector,
     @param:StringRes private val labelRes: Int,
 ) : PagerTab {
+    PRESETS(HugeIcons.Layers01, R.string.prompt_preset_tab),
     QUICK_MESSAGES(HugeIcons.Zap, R.string.extension_selector_tab_quick_messages),
     MODE_INJECTIONS(HugeIcons.MagicWand01, R.string.extension_selector_tab_mode_injections),
     LOREBOOKS(HugeIcons.Book01, R.string.extension_selector_tab_lorebooks),
@@ -52,28 +58,34 @@ fun ExtensionSelector(
     modifier: Modifier = Modifier,
     assistant: Assistant,
     settings: Settings,
+    conversation: Conversation,
+    draft: String,
+    onSelectPromptPreset: (Uuid?) -> Unit,
     onUpdate: (Assistant) -> Unit,
     onNavigateToQuickMessages: () -> Unit = {},
-    onNavigateToPrompts: () -> Unit = {},
+    onNavigateToPrompts: (PromptTab) -> Unit = {},
     onNavigateToSkills: () -> Unit = {},
+    showSkills: Boolean = true,
 ) {
     val skillManager: SkillManager = koinInject()
     var skills by remember { mutableStateOf<List<SkillMetadata>>(emptyList()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(showSkills) {
+        if (!showSkills) return@LaunchedEffect
         // 打开扩展面板时清理运行时被删除的技能（残留的 enabledSkills 引用），
         // prune 顺带返回现存技能列表，避免重复读盘
         skills = skillManager.pruneOrphanedEnabledSkills()
     }
 
-    val pagerState = rememberPagerState { ExtensionTab.entries.size }
+    val tabs = remember(showSkills) { ExtensionTab.entries.filter { it != ExtensionTab.SKILLS || showSkills } }
+    val pagerState = rememberPagerState { tabs.size }
 
     Column(
         modifier = modifier
     ) {
         PagerTabs(
             pagerState = pagerState,
-            tabs = ExtensionTab.entries,
+            tabs = tabs,
             modifier = Modifier.padding(bottom = 12.dp),
         )
 
@@ -83,8 +95,16 @@ fun ExtensionSelector(
                 .fillMaxWidth()
                 .weight(1f)
         ) { page ->
-            val tab = ExtensionTab.entries[page]
+            val tab = tabs[page]
             when (tab) {
+                ExtensionTab.PRESETS -> PromptPresetPanel(
+                    settings = settings,
+                    assistant = assistant,
+                    conversation = conversation,
+                    draft = draft,
+                    onSelectInChat = onSelectPromptPreset,
+                )
+
                 ExtensionTab.QUICK_MESSAGES -> {
                     if (settings.quickMessages.isNotEmpty()) {
                         QuickMessagesContent(
@@ -123,13 +143,13 @@ fun ExtensionSelector(
                                 }
                                 onUpdate(assistant.copy(modeInjectionIds = newIds))
                             },
-                            onManage = onNavigateToPrompts,
+                            onManage = { onNavigateToPrompts(PromptTab.MODE_INJECTIONS) },
                         )
                     } else {
                         ExtensionEmptyState(
                             message = stringResource(R.string.extension_selector_mode_injections_empty),
                             buttonText = stringResource(R.string.extension_selector_go_to_extensions),
-                            onAction = onNavigateToPrompts,
+                            onAction = { onNavigateToPrompts(PromptTab.MODE_INJECTIONS) },
                             icon = tab.icon,
                         )
                     }
@@ -148,13 +168,13 @@ fun ExtensionSelector(
                                 }
                                 onUpdate(assistant.copy(lorebookIds = newIds))
                             },
-                            onManage = onNavigateToPrompts,
+                            onManage = { onNavigateToPrompts(PromptTab.LOREBOOKS) },
                         )
                     } else {
                         ExtensionEmptyState(
                             message = stringResource(R.string.extension_selector_lorebooks_empty),
                             buttonText = stringResource(R.string.extension_selector_go_to_extensions),
-                            onAction = onNavigateToPrompts,
+                            onAction = { onNavigateToPrompts(PromptTab.LOREBOOKS) },
                             icon = tab.icon,
                         )
                     }

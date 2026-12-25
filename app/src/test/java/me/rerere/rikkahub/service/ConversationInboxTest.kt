@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.WorkTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,52 @@ internal fun ConversationInbox.nextMessage(): QueuedMessage? = (takeNext() as? I
 internal fun ConversationInbox.removeMessage(id: Uuid): QueuedMessage? = remove(id) as QueuedMessage?
 
 class ConversationInboxTest {
+    @Test
+    fun editingQueuedMessagesNeverMovesThemBetweenChatAndProjects() {
+        val queue = ConversationInbox()
+        val target = WorkTarget(Uuid.random(), "/workspace/docs")
+        queue.enqueue(text("chat"))
+        queue.enqueue(text("work"), target = target)
+        queue.enqueue(text("discuss"))
+        val id = queue.state.value.messages[1].id
+        queue.beginEdit(id)
+        queue.finishEdit(id, text("edited work"))
+        assertNull(queue.nextMessage()!!.target)
+        assertEquals(target, queue.nextMessage()!!.target)
+        assertNull(queue.nextMessage()!!.target)
+    }
+
+    @Test
+    fun shellOutputNeverEntersAnUnrelatedTurn() {
+        val inbox = ConversationInbox()
+        val original = WorkTarget(Uuid.random())
+        inbox.post("task", notice("finished"), original.workspaceId.toString())
+        assertTrue(inbox.takeNoticesFor(null).isEmpty())
+        assertTrue(inbox.takeNoticesFor(WorkTarget(Uuid.random())).isEmpty())
+        assertEquals(listOf(notice("finished")), inbox.takeNoticesFor(original))
+        assertTrue(inbox.takeNoticesFor(original).isEmpty())
+        inbox.post("task2", notice("finished"), original.workspaceId.toString())
+        assertTrue(inbox.takeNoticesFor(null, discardUnrelated = true).isEmpty())
+        assertNull(inbox.takeNext())
+    }
+
+    @Test
+    fun clearingNotificationsPreservesQueuedMessagesAndPauseState() {
+        val inbox = ConversationInbox()
+        val project = WorkTarget(Uuid.random())
+        inbox.enqueue(text("one"))
+        inbox.post("status", notice("done"), project.workspaceId.toString())
+        inbox.enqueue(text("two"), target = project)
+        inbox.post("global", notice("info"))
+        inbox.pause()
+        inbox.clearNotices()
+        assertTrue(inbox.state.value.notices.isEmpty())
+        assertNull(inbox.takeNext())
+        inbox.resume()
+        assertEquals(text("one"), inbox.nextMessage()!!.parts)
+        assertEquals(project, inbox.nextMessage()!!.target)
+    }
+
     private fun text(value: String) = listOf(UIMessagePart.Text(value))
 
     private fun notice(name: String) = UIMessagePart.Notice(title = name, text = "<notice>$name</notice>")
@@ -196,7 +243,7 @@ class ConversationInboxTest {
         assertEquals(text("question"), (inbox.takeNext() as InboxTurn.Message).message.parts)
         assertEquals(InboxTurn.Notices, inbox.takeNext())
         // 开始一轮不会取走通知，由那一轮自己取
-        assertEquals(listOf(notice("a")), inbox.takeNotices())
+        assertEquals(listOf(notice("a")), inbox.takeNoticesFor(null))
         assertNull(inbox.takeNext())
     }
 
@@ -207,7 +254,7 @@ class ConversationInboxTest {
         inbox.pause()
 
         assertNull(inbox.takeNext())
-        assertEquals(listOf(notice("a")), inbox.takeNotices())
+        assertEquals(listOf(notice("a")), inbox.takeNoticesFor(null))
         assertTrue(inbox.state.value.items.isEmpty())
     }
 
@@ -229,7 +276,7 @@ class ConversationInboxTest {
         inbox.withdraw("a")
         inbox.withdraw("missing")
 
-        assertEquals(listOf(notice("b")), inbox.takeNotices())
+        assertEquals(listOf(notice("b")), inbox.takeNoticesFor(null))
     }
 
     @Test
@@ -240,7 +287,7 @@ class ConversationInboxTest {
         inbox.post("a", notice("new"))
 
         assertEquals(listOf("a", null), inbox.state.value.items.map { (it as? QueuedNotice)?.key })
-        assertEquals(listOf(notice("new")), inbox.takeNotices())
+        assertEquals(listOf(notice("new")), inbox.takeNoticesFor(null))
     }
 
     @Test
@@ -250,6 +297,6 @@ class ConversationInboxTest {
         val removed = inbox.remove(inbox.state.value.items.single().id)
 
         assertTrue(removed is QueuedNotice)
-        assertTrue(inbox.takeNotices().isEmpty())
+        assertTrue(inbox.takeNoticesFor(null).isEmpty())
     }
 }

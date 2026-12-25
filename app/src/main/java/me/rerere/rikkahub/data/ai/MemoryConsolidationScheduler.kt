@@ -178,9 +178,11 @@ class MemoryConsolidationScheduler(
     /** 应用启动时补上进程被杀前没来得及整理的对话 */
     suspend fun resumePending() {
         // 每个记忆库各查各的：一起查再截断的话，对话少的记忆库会被对话多的挤掉
-        worker.memoryIdsWithUpdates().forEach { memoryId ->
-            if (mergePending(memoryId, worker.findPending(memoryId))) restartTimer(memoryId)
-        }
+        worker.memoryIdsWithUpdates().forEach { resumePending(it) }
+    }
+
+    suspend fun resumePending(memoryId: String) {
+        if (mergePending(memoryId, worker.findPending(memoryId))) restartTimer(memoryId)
     }
 
     /** 用户手动整理整个记忆库：先处理所有待整理的对话，再把记忆库清理一遍 */

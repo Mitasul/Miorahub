@@ -62,6 +62,7 @@ import me.rerere.rikkahub.utils.SoundEffectPlayer
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.plus
 import me.rerere.ui.easteregg.EmojiBurstHost
+import me.rerere.ui.icons.DiscordIcon
 
 @Composable
 fun SettingAboutPage() {
@@ -209,6 +210,12 @@ fun SettingAboutPage() {
                             leadingContent = { CardGroupIcon(HugeIcons.Github, containerColor = containerColor, contentColor = contentColor) },
                             supportingContent = { Text("https://github.com/Mitasul/Miorahub") },
                             headlineContent = { Text(stringResource(R.string.about_page_github)) },
+                        )
+                        item(
+                            onClick = { context.openUrl("https://discord.gg/KsrMzvCwX") },
+                            leadingContent = { CardGroupIcon(DiscordIcon, containerColor = containerColor, contentColor = contentColor) },
+                            supportingContent = { Text("https://discord.gg/KsrMzvCwX") },
+                            headlineContent = { Text("Discord") },
                         )
                         item(
                             onClick = { context.openUrl("https://github.com/Mitasul/Miorahub/blob/master/LICENSE") },

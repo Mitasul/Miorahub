@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import me.rerere.rikkahub.data.ai.tools.isWorkspaceYoloEnabled
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.utils.JsonInstant
@@ -84,11 +85,13 @@ data class WorkspaceEntity(
         }
 
     fun supportsTerminal(): Boolean =
-        capabilities().terminal && shellStatus != WorkspaceShellStatus.DISABLED.name
+        capabilities().terminal && shellStatus == WorkspaceShellStatus.READY.name
 
     fun toolApprovalOverrides(): Map<String, Boolean> = runCatching {
         JsonInstant.decodeFromString<Map<String, Boolean>>(toolApprovals)
     }.getOrDefault(emptyMap())
+
+    fun isYoloEnabled(): Boolean = isWorkspaceYoloEnabled(toolApprovalOverrides())
 
     fun toWorkspace(): Workspace = Workspace(
         id = id,

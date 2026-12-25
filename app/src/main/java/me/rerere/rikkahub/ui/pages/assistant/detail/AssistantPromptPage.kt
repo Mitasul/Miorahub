@@ -66,11 +66,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.drop
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.transformers.DefaultPlaceholderProvider
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.TransformerContext
@@ -79,6 +81,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.promptPresetFor
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -90,6 +93,7 @@ import me.rerere.rikkahub.ui.components.ui.TextArea
 import me.rerere.rikkahub.ui.components.ui.cardGroupItemShape
 import me.rerere.rikkahub.ui.components.ui.longPressReorder
 import me.rerere.rikkahub.ui.components.ui.switchItem
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
@@ -132,10 +136,12 @@ fun AssistantPromptPage(id: String) {
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = CustomColors.topBarColors.containerColor,
     ) { innerPadding ->
+        if (settings.init || assistant.id.toString() != id) return@Scaffold
         AssistantPromptContent(
             innerPadding = innerPadding,
             assistant = assistant,
             settings = settings,
+            onPromptChange = vm::setSystemPrompt,
             onUpdate = { vm.update(it) }
         )
     }
@@ -146,9 +152,11 @@ private fun AssistantPromptContent(
     innerPadding: PaddingValues,
     assistant: Assistant,
     settings: Settings,
+    onPromptChange: (String) -> Unit,
     onUpdate: (Assistant) -> Unit
 ) {
     val context = LocalContext.current
+    val navController = LocalNavController.current
     val templateTransformer = koinInject<TemplateTransformer>()
 
     Column(
@@ -163,21 +171,25 @@ private fun AssistantPromptContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         CardGroup {
+            item(
+                onClick = { navController.navigate(Screen.AssistantInjections(assistant.id.toString())) },
+                trailingContent = {
+                    Text(
+                        settings.promptPresetFor(assistant)?.name ?: stringResource(R.string.prompt_preset_original),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            ) { Text(stringResource(R.string.prompt_preset_tab)) }
             formItem {
                 // 不使用 rememberTextFieldState：它会把整段文本和撤销历史写进 saved state，
                 // 提示词过大时切后台会触发 TransactionTooLargeException。
                 // 内容已通过 onUpdate 持久化，无需再走 saved state。
-                val systemPromptValue = remember {
+                val systemPromptValue = remember(assistant.id) {
                     TextFieldState(initialText = assistant.systemPrompt)
                 }
-                LaunchedEffect(Unit) {
-                    snapshotFlow { systemPromptValue.text }.collect {
-                        onUpdate(
-                            assistant.copy(
-                                systemPrompt = it.toString()
-                            )
-                        )
-                    }
+                LaunchedEffect(systemPromptValue) {
+                    snapshotFlow { systemPromptValue.text.toString() }.drop(1).collect(onPromptChange)
                 }
 
                 TextArea(

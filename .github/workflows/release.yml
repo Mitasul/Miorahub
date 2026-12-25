@@ -1,9 +1,10 @@
 name: Release
 
 on:
-  # 推送版本号 tag（如 3.4.0，不带 v）时触发
+  # 推送版本号 tag（如 1.0 或 1.0.0，不带 v）时触发
   push:
     tags:
+      - '[0-9]+.[0-9]+'
       - '[0-9]+.[0-9]+.[0-9]+'
 
 env:
@@ -37,22 +38,6 @@ jobs:
           java-version: '21'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web-ui/pnpm-lock.yaml
-
-      - name: Install web-ui dependencies
-        working-directory: web-ui
-        run: pnpm install --frozen-lockfile
 
       - name: Gradle cache
         uses: actions/cache@v4

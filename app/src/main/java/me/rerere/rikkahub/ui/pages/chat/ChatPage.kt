@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +19,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
@@ -53,9 +51,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
@@ -73,6 +69,8 @@ import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
+import me.rerere.hugeicons.stroke.Brain02
+import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
@@ -81,6 +79,7 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.workTarget
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
@@ -322,8 +321,28 @@ private fun ChatPageContent(
     val allowAudioVideoAttachments =
         currentChatModel?.findProvider(setting.providers) is ProviderSetting.Google
 
-    val completionProviders = remember(assistant.workspaceId, conversation.workspaceCwd, workspaceRepository) {
-        assistant.workspaceId?.let { workspaceId ->
+    val workTarget = conversation.workTarget
+    val workspaces by remember(workspaceRepository) { workspaceRepository.listFlow() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var choosingProject by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    val project = remember(workspaces, workTarget?.workspaceId) {
+        val targetId = workTarget?.workspaceId?.toString()
+        if (targetId == null) null else workspaces.find { it.id == targetId }
+    }
+    if (choosingProject) {
+        ProjectPicker(
+            project = project,
+            cwd = workTarget?.cwd,
+            onSelectCwd = vm::updateWorkspaceCwd,
+            workspaces = workspaces,
+            repository = workspaceRepository,
+            onSelect = vm::setWorkMode,
+            onDismiss = { choosingProject = false },
+        )
+    }
+
+    val completionProviders = remember(workTarget, workspaceRepository) {
+        workTarget?.workspaceId?.let { workspaceId ->
             listOf(
                 WorkspaceCompletionProvider(
                     workspaceId = workspaceId.toString(),
@@ -361,8 +380,15 @@ private fun ChatPageContent(
             topBar = {
                 TopBar(
                     settings = setting,
-                    assistant = assistant,
-                    chatModel = currentChatModel,
+                    onMemoryExclusionChange = { excluded -> scope.launch { vm.setMemoryExclusion(excluded) } },
+                    onModeChange = { working ->
+                        val selected = assistant.workspaceId
+                        when {
+                            !working -> scope.launch { vm.setWorkMode(null) }
+                            workspaces.any { it.id == selected?.toString() } -> scope.launch { vm.setWorkMode(selected) }
+                            else -> choosingProject = true
+                        }
+                    },
                     conversation = conversation,
                     bigScreen = bigScreen,
                     drawerState = drawerState,
@@ -402,6 +428,19 @@ private fun ChatPageContent(
                     )
                 }
                 ChatInput(
+                    workspaceBar = {
+                        if (workTarget != null) {
+                            WorkspaceBar(
+                                conversation = conversation,
+                                workspace = project,
+                                repository = workspaceRepository,
+                                generating = loadingJob != null,
+                                scope = scope,
+                                onChoose = { choosingProject = true },
+                                onSaved = vm::recordDocument,
+                            )
+                        }
+                    },
                     onStartVoiceMode = onStartVoiceMode,
                     voiceState = voiceState,
                     onStopVoiceMode = vm.voiceSession::stop,
@@ -411,6 +450,7 @@ private fun ChatPageContent(
                     onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
                     onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
                     onResumeMessageQueue = vm::resumeMessageQueue,
+                    hasBackgroundTasks = backgroundTasks.isNotEmpty(),
                     runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
                     onShowBackgroundTasks = { showBackgroundTasks = true },
                     loading = loadingJob != null,
@@ -580,6 +620,7 @@ private fun ChatFilesPickerSheet(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var showCompressDialog by remember { mutableStateOf(false) }
+    val autoCompressing by vm.autoCompressing.collectAsStateWithLifecycle()
 
     fun dismissAll() {
         showCompressDialog = false
@@ -601,8 +642,12 @@ private fun ChatFilesPickerSheet(
             chatModel = chatModel,
             mcpManager = vm.mcpManager,
             onCompressContext = vm::handleCompressContext,
+            onStopCompression = if (autoCompressing) vm::stopAutoCompression else null,
+            onUpdateAutoCompress = { enabled, atK ->
+                vm.updateSettings { it.copy(enableAutoCompress = enabled, autoCompressAtK = atK) }
+            },
             onUpdateAssistant = vm::updateAssistant,
-            onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
+            onSelectPromptPreset = vm::setPromptPreset,
             onUpdateSearchMode = { mode ->
                 vm.updateSearch(
                     enableWebSearch = mode == SearchMode.LOCAL,
@@ -639,8 +684,8 @@ private fun ChatFilesPickerSheet(
 @Composable
 private fun TopBar(
     settings: Settings,
-    assistant: Assistant,
-    chatModel: Model?,
+    onModeChange: (Boolean) -> Unit,
+    onMemoryExclusionChange: (Boolean) -> Unit,
     conversation: Conversation,
     drawerState: DrawerState,
     bigScreen: Boolean,
@@ -654,7 +699,6 @@ private fun TopBar(
     onUpdateTitle: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val toaster = LocalToaster.current
     val titleState = useEditState<String> {
         onUpdateTitle(it)
     }
@@ -691,38 +735,10 @@ private fun TopBar(
             }
         },
         title = {
-            val editTitleWarning = stringResource(R.string.chat_page_edit_title_warning)
-            Surface(
-                onClick = {
-                    if (conversation.messageNodes.isNotEmpty()) {
-                        titleState.open(conversation.title)
-                    } else {
-                        toaster.show(editTitleWarning, type = ToastType.Warning)
-                    }
-                },
-                color = Color.Transparent,
-            ) {
-                Column {
-                    val provider = chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
-                    Text(
-                        text = conversation.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
-                        maxLines = 1,
-                        style = MaterialTheme.typography.bodyMedium,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (chatModel != null && provider != null) {
-                        Text(
-                            text = "${assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }} / ${chatModel.displayName} (${provider.name})",
-                            overflow = TextOverflow.Ellipsis,
-                            maxLines = 1,
-                            color = LocalContentColor.current.copy(0.65f),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 8.sp,
-                            )
-                        )
-                    }
-                }
-            }
+            ChatModeSwitch(
+                working = conversation.workTarget != null,
+                onSwitch = onModeChange,
+            )
         },
         actions = {
             ChatTopBarCapsule(
@@ -740,6 +756,10 @@ private fun TopBar(
                 }
                 ChatPageMenu(
                     enabled = conversation.messageNodes.isNotEmpty(),
+                    excludedFromMemory = conversation.config?.excludeFromMemory == true,
+                    onMemoryExclusionChange = onMemoryExclusionChange,
+                    title = conversation.title,
+                    onRename = { titleState.open(conversation.title) },
                     onShowOverview = onShowOverview,
                     onExport = onExport,
                     onDelete = onDelete,
@@ -785,10 +805,14 @@ private fun TopBar(
     }
 }
 
-// 顶栏右侧的会话菜单；空对话没有内容可概览、导出或删除，菜单项全部置灰
+// 第一条消息发送之前也能把会话排除在个性化之外。
 @Composable
 private fun ChatPageMenu(
     enabled: Boolean,
+    excludedFromMemory: Boolean,
+    onMemoryExclusionChange: (Boolean) -> Unit,
+    title: String,
+    onRename: () -> Unit,
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -802,6 +826,7 @@ private fun ChatPageMenu(
         index: Int,
         count: Int,
         destructive: Boolean = false,
+        available: Boolean = enabled,
         onClick: () -> Unit,
     ) {
         DropdownMenuItem(
@@ -812,7 +837,7 @@ private fun ChatPageMenu(
             },
             shape = MenuDefaults.itemShape(index = index, count = count).shape,
             leadingIcon = { Icon(icon, contentDescription = null) },
-            enabled = enabled,
+            enabled = available,
             colors = if (destructive) {
                 val errorColor = MaterialTheme.colorScheme.error
                 MenuDefaults.itemColors(textColor = errorColor, leadingIconColor = errorColor)
@@ -832,17 +857,34 @@ private fun ChatPageMenu(
         ) {
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
                 MenuItem(
+                    text = title.ifBlank { stringResource(R.string.chat_page_edit_title) },
+                    icon = HugeIcons.PencilEdit01,
+                    index = 0,
+                    count = 4,
+                    onClick = onRename,
+                )
+                MenuItem(
                     text = stringResource(R.string.chat_page_conversation_map),
                     icon = HugeIcons.LeftToRightListBullet,
-                    index = 0,
-                    count = 2,
+                    index = 1,
+                    count = 4,
                     onClick = onShowOverview,
+                )
+                MenuItem(
+                    text = stringResource(
+                        if (excludedFromMemory) R.string.chat_page_allow_memory else R.string.chat_page_exclude_memory
+                    ),
+                    icon = HugeIcons.Brain02,
+                    index = 2,
+                    count = 4,
+                    available = true,
+                    onClick = { onMemoryExclusionChange(!excludedFromMemory) },
                 )
                 MenuItem(
                     text = stringResource(R.string.export_title),
                     icon = HugeIcons.Share04,
-                    index = 1,
-                    count = 2,
+                    index = 3,
+                    count = 4,
                     onClick = onExport,
                 )
             }

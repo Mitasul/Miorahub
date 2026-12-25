@@ -224,7 +224,7 @@ class SafeModeActivity : ComponentActivity() {
                             onClick = {
                                 val timestamp = LocalDateTime.now()
                                     .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                                exportLauncher.launch("rikkahub_backup_$timestamp.zip")
+                                exportLauncher.launch("miorahub_backup_$timestamp.zip")
                             },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth()
@@ -393,6 +393,7 @@ class SafeModeActivity : ComponentActivity() {
 // 认得的 key 显示成界面上的名字，其余直接显示 key
 @Composable
 private fun storedFieldLabel(key: String): String = when (key) {
+    SettingsStore.PROMPT_PRESETS.name -> stringResource(R.string.prompt_preset_tab)
     SettingsStore.LOREBOOKS.name -> stringResource(R.string.prompt_page_lorebook_tab)
     SettingsStore.ASSISTANTS.name -> stringResource(R.string.safe_mode_assistants)
     else -> key

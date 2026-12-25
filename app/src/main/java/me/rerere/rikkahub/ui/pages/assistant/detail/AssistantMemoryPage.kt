@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.ai.organizerEndpoint
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.groupByDirectory
@@ -85,25 +86,30 @@ private enum class MemoryTab(
 }
 
 @Composable
-fun AssistantMemoryPage(id: String) {
+fun AssistantMemoryPage(id: String, openSettings: Boolean = false) {
     val vm: AssistantDetailVM = koinViewModel(
         parameters = {
             parametersOf(id)
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val memories by vm.memories.collectAsStateWithLifecycle()
     val consolidation by vm.memoryConsolidation.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
+    val organizer = settings.organizerEndpoint(assistant)
+    val blocked = if (organizer == null) R.string.assistant_page_memory_select_model else null
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val pagerState = rememberPagerState { MemoryTab.entries.size }
+    val pagerState = rememberPagerState(
+        initialPage = if (openSettings) MemoryTab.SETTINGS.ordinal else MemoryTab.FILES.ordinal,
+    ) { MemoryTab.entries.size }
     val scope = rememberCoroutineScope()
 
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
                 title = {
-                    Text(stringResource(R.string.assistant_page_tab_memory))
+                    Text(stringResource(if (openSettings) R.string.setting_page_personalization else R.string.assistant_page_tab_memory))
                 },
                 navigationIcon = {
                     BackButton()
@@ -145,6 +151,7 @@ fun AssistantMemoryPage(id: String) {
                         memories = memories,
                         consolidation = consolidation.takeIf { assistant.enableMemory },
                         onOrganizeMemory = { vm.organizeMemory() },
+                        blocked = blocked,
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
                         onDeleteMemory = { vm.deleteMemory(it) },
                         onOpenSettings = {
@@ -154,6 +161,8 @@ fun AssistantMemoryPage(id: String) {
 
                     MemoryTab.SETTINGS -> MemorySettingsTab(
                         assistant = assistant,
+                        onPersonalizationChange = vm::setPersonalization,
+                        blocked = blocked,
                         onUpdateAssistant = { vm.update(it) },
                     )
                 }
@@ -165,11 +174,13 @@ fun AssistantMemoryPage(id: String) {
 @Composable
 private fun MemorySettingsTab(
     assistant: Assistant,
+    onPersonalizationChange: (Boolean, Set<String>) -> Unit,
+    @StringRes blocked: Int?,
     onUpdateAssistant: (Assistant) -> Unit,
 ) {
     var showTimeReminderIntervalDialog by remember(assistant.id) { mutableStateOf(false) }
     var timeReminderIntervalInput by remember(assistant.id) { mutableStateOf("") }
-
+    val navigator = LocalNavController.current
     if (showTimeReminderIntervalDialog) {
         val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
         AlertDialog(
@@ -217,54 +228,37 @@ private fun MemorySettingsTab(
         CardGroup {
             switchItem(
                 checked = assistant.enableMemory,
-                onCheckedChange = {
-                    onUpdateAssistant(
-                        assistant.copy(
-                            enableMemory = it
-                        )
-                    )
-                },
+                onCheckedChange = { enable -> onPersonalizationChange(enable, emptySet()) },
                 supportingContent = { Text(stringResource(R.string.assistant_page_memory_desc)) },
-                headlineContent = { Text(stringResource(R.string.assistant_page_memory)) },
+                headlineContent = { Text(stringResource(R.string.setting_page_personalization)) },
             )
-            switchItem(
-                checked = assistant.useGlobalMemory,
-                onCheckedChange = {
-                    onUpdateAssistant(
-                        assistant.copy(
-                            useGlobalMemory = it
-                        )
-                    )
-                },
-                enabled = assistant.enableMemory,
-                supportingContent = { Text(stringResource(R.string.assistant_page_global_memory_desc)) },
-                headlineContent = { Text(stringResource(R.string.assistant_page_global_memory)) },
-            )
-            switchItem(
-                checked = assistant.autoConsolidateMemory,
-                onCheckedChange = {
-                    onUpdateAssistant(
-                        assistant.copy(
-                            autoConsolidateMemory = it
-                        )
-                    )
-                },
-                enabled = assistant.enableMemory,
-                supportingContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_desc)) },
-                headlineContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream)) },
-            )
-            switchItem(
-                checked = assistant.enableRecentChatsReference,
-                onCheckedChange = {
-                    onUpdateAssistant(
-                        assistant.copy(
-                            enableRecentChatsReference = it
-                        )
-                    )
-                },
-                supportingContent = { Text(stringResource(R.string.assistant_page_recent_chats_desc)) },
-                headlineContent = { Text(stringResource(R.string.assistant_page_recent_chats)) },
-            )
+            if (assistant.enableMemory && !assistant.autoConsolidateMemory) {
+                // 旧备份可能明确关过自动整理，只在用户选择后恢复。
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_memory_resume)) },
+                    onClick = { onUpdateAssistant(assistant.copy(autoConsolidateMemory = true)) }
+                )
+            }
+            if (assistant.enableMemory && blocked == R.string.assistant_page_memory_select_model) {
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_memory_select_model)) },
+                    onClick = { navigator.navigate(Screen.SettingModels) },
+                )
+            }
+            if (assistant.enableMemory || assistant.enableRecentChatsReference) {
+                switchItem(
+                    checked = assistant.enableRecentChatsReference,
+                    onCheckedChange = { onUpdateAssistant(assistant.copy(enableRecentChatsReference = it)) },
+                    headlineContent = { Text(stringResource(R.string.assistant_page_recent_chats)) },
+                )
+            }
+            if (assistant.enableMemory) {
+                switchItem(
+                    checked = assistant.useGlobalMemory,
+                    onCheckedChange = { onUpdateAssistant(assistant.copy(useGlobalMemory = it)) },
+                    headlineContent = { Text(stringResource(R.string.assistant_page_global_memory)) },
+                )
+            }
         }
 
         CardGroup {
@@ -309,6 +303,7 @@ private fun MemoryFilesTab(
     memories: List<MemoryFile>,
     // 为 null 时不显示整理入口
     consolidation: MemoryConsolidationStatus?,
+    @StringRes blocked: Int?,
     onOrganizeMemory: () -> Unit,
     onOpenMemory: (path: String) -> Unit,
     onDeleteMemory: (MemoryFile) -> Unit,
@@ -328,7 +323,8 @@ private fun MemoryFilesTab(
             if (consolidation != null) {
                 MemoryConsolidationSection(
                     status = consolidation,
-                    onOrganize = onOrganizeMemory,
+                    blocked = blocked,
+                    onOrganize = if (blocked == null) onOrganizeMemory else onOpenSettings,
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -360,7 +356,8 @@ private fun MemoryFilesTab(
         if (consolidation != null) {
             MemoryConsolidationSection(
                 status = consolidation,
-                onOrganize = onOrganizeMemory,
+                blocked = blocked,
+                onOrganize = if (blocked == null) onOrganizeMemory else onOpenSettings,
             )
         }
 
@@ -439,13 +436,14 @@ private fun MemoryFilesTab(
 @Composable
 private fun MemoryConsolidationSection(
     status: MemoryConsolidationStatus,
+    @StringRes blocked: Int?,
     onOrganize: () -> Unit,
 ) {
     val lastRun = status.lastRun
     CardGroup {
         item(
             headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
-            supportingContent = { Text(memoryConsolidationSummary(status)) },
+            supportingContent = { Text(if (blocked == null) memoryConsolidationSummary(status) else stringResource(blocked)) },
             trailingContent = {
                 if (status.running) {
                     ContainedLoadingIndicator(modifier = Modifier.size(32.dp))
@@ -453,10 +451,10 @@ private fun MemoryConsolidationSection(
                     FilledTonalButton(onClick = onOrganize) {
                         Text(
                             stringResource(
-                                if (lastRun?.error != null) {
-                                    R.string.assistant_page_memory_dream_retry
-                                } else {
-                                    R.string.assistant_page_memory_dream_now
+                                when {
+                                    blocked != null -> R.string.settings
+                                    lastRun?.error != null -> R.string.assistant_page_memory_dream_retry
+                                    else -> R.string.assistant_page_memory_dream_now
                                 }
                             )
                         )

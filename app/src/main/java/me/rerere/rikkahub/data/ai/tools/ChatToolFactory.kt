@@ -7,9 +7,12 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -39,6 +42,7 @@ class InvalidMcpServerNamesException(val names: List<String>) :
 /** Creates the complete tool set for one generation run, including approval resumption. */
 class ChatToolFactory(
     private val context: Context,
+    private val settingsStore: SettingsStore,
     private val memoryRepository: MemoryRepository,
     private val conversationRepository: ConversationRepository,
     private val localTools: LocalTools,
@@ -52,21 +56,36 @@ class ChatToolFactory(
         assistant: Assistant,
         model: Model,
         conversationId: Uuid,
-        workspaceCwd: String? = null,
+        memoryInput: String?,
+        workspaceCwd: String?,
+        workspace: WorkspaceEntity?,
     ): List<Tool> {
-        val workspaceTools =
-            createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId)
-        val tools = buildList {
+        val workspaceTools = if (workspace == null) {
+            emptyList()
+        } else {
+            createWorkspaceToolsIfReady(workspace, workspaceCwd, conversationId).map { tool ->
+                tool.copy(execute = { arguments ->
+                    check(workspaceRepository.getById(workspace.id) != null) {
+                        context.getString(R.string.chat_page_project_changed)
+                    }
+                    tool.execute(arguments)
+                })
+            }
+        }
+        val personal = buildList {
             if (assistant.enableMemory) {
                 addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
             }
+            if (assistant.enableRecentChatsReference) {
+                addAll(createConversationTools(conversationRepository, assistant.id, conversationId, settingsStore))
+            }
+        }
+        val tools = buildList {
+            addAll(personal)
             if (shouldUseExternalWebSearch(assistant, model)) {
                 addAll(createSearchTools(settings))
             }
             addAll(localTools.getTools(assistant.localTools))
-            if (assistant.enableRecentChatsReference) {
-                addAll(createConversationTools(conversationRepository, assistant.id))
-            }
             addAll(workspaceTools)
             if (assistant.enabledSkills.isNotEmpty()) {
                 addAll(
@@ -85,13 +104,14 @@ class ChatToolFactory(
             if (invalidNames.isNotEmpty()) {
                 throw InvalidMcpServerNamesException(invalidNames)
             }
+            val yolo = workspace?.isYoloEnabled() == true
             mcpTools.forEach { (serverId, serverName, tool) ->
                 add(
                     Tool(
                         name = "mcp__${serverName}__${tool.name}",
                         description = tool.description ?: "",
                         parameters = { tool.inputSchema },
-                        needsApproval = { tool.needsApproval },
+                        needsApproval = { !yolo && tool.needsApproval },
                         execute = { mcpManager.callTool(serverId, tool.name, it.jsonObject) },
                     )
                 )
@@ -99,8 +119,8 @@ class ChatToolFactory(
         }
         // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
         // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
-        val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
+        val canReadToolOutputs = workspaceTools.any { it.name == "workspace_shell" } &&
+            workspace?.capabilities()?.rootfs == true
         return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
     }
 
@@ -136,19 +156,14 @@ class ChatToolFactory(
     }
 
     private suspend fun createWorkspaceToolsIfReady(
-        workspaceId: String?,
+        workspace: WorkspaceEntity,
         cwd: String?,
         conversationId: Uuid,
     ): List<Tool> {
-        if (workspaceId.isNullOrBlank()) return emptyList()
-        val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
+        if (workspace.shellStatus == WorkspaceShellStatus.FILES_MISSING.name) return emptyList()
         if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            Log.d(
-                TAG,
-                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
-            )
-            return emptyList()
+            return if (workspace.isSsh()) emptyList() else localProjectTools(workspace, workspaceRepository, cwd)
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, conversationId, backgroundShellManager)
+        return createWorkspaceTools(workspace.id, workspaceRepository, cwd, conversationId, backgroundShellManager)
     }
 }

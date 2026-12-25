@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import android.webkit.MimeTypeMap
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -17,20 +20,32 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.rerere.ui.toast.ToastType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.ProjectPaths
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.URLDecoder
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
@@ -54,6 +69,7 @@ fun WorkspaceFileEditorPage(
     val repository = koinInject<WorkspaceRepository>()
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val editable = area == WorkspaceStorageArea.FILES
     val fileName = path.substringAfterLast('/').ifBlank { path }
     val extension = fileName.substringAfterLast('.', "").lowercase()
@@ -63,6 +79,7 @@ fun WorkspaceFileEditorPage(
     // 不能用 rememberTextFieldState: 它会把全文存进 saved state Bundle, 大文件切后台时触发 TransactionTooLargeException (#1953).
     // 内容本就由下方 LaunchedEffect 从磁盘加载, 无需 saveable.
     val textState = remember(id, area, path) { TextFieldState() }
+    var original by remember(id, area, path) { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -73,6 +90,7 @@ fun WorkspaceFileEditorPage(
         runCatching {
             repository.readTextForPreview(id, area, path)
         }.onSuccess { content ->
+            original = content
             textState.setTextAndPlaceCursorAtEnd(content)
             loading = false
         }.onFailure {
@@ -95,7 +113,7 @@ fun WorkspaceFileEditorPage(
                 actions = {
                     if (supportsPreview && !loading && loadError == null) {
                         TextButton(onClick = { showPreview = !showPreview }) {
-                            Text(if (showPreview) "源码" else "预览")
+                            Text(stringResource(if (showPreview) R.string.workspace_editor_source else R.string.workspace_editor_preview))
                         }
                     }
                     if (editable && !loading && loadError == null) {
@@ -103,25 +121,31 @@ fun WorkspaceFileEditorPage(
                             onClick = {
                                 if (saving) return@TextButton
                                 saving = true
+                                val edited = textState.text.toString()
                                 scope.launch {
-                                    runCatching {
-                                        repository.writeText(
-                                            id = id,
-                                            path = path,
-                                            text = textState.text.toString(),
-                                            overwrite = true,
-                                        )
-                                    }.onSuccess {
-                                        toaster.show("已保存", type = ToastType.Success)
-                                    }.onFailure {
-                                        toaster.show(it.message ?: "保存失败", type = ToastType.Error)
+                                    try {
+                                        val previous = repository.saveEditorText(id, path, original, edited)
+                                        original = edited
+                                        val message = if (previous == null) {
+                                            context.getString(R.string.workspace_editor_saved)
+                                        } else {
+                                            context.getString(R.string.workspace_editor_saved_version, previous)
+                                        }
+                                        toaster.show(message, type = ToastType.Success)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: ConcurrentModificationException) {
+                                        toaster.show(context.getString(R.string.workspace_editor_changed), type = ToastType.Error)
+                                    } catch (e: Exception) {
+                                        toaster.show(e.message ?: context.getString(R.string.error_title_operation), type = ToastType.Error)
+                                    } finally {
+                                        saving = false
                                     }
-                                    saving = false
                                 }
                             },
-                            enabled = !saving,
+                            enabled = !saving && textState.text.toString() != original,
                         ) {
-                            Text("Save")
+                            Text(stringResource(R.string.common_save))
                         }
                     }
                 },
@@ -153,6 +177,10 @@ fun WorkspaceFileEditorPage(
             }
 
             showPreview -> WorkspaceWebPreview(
+                workspaceId = id,
+                area = area,
+                path = path,
+                repository = repository,
                 content = textState.text.toString(),
                 isSvg = extension == "svg",
                 modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -176,15 +204,27 @@ fun WorkspaceFileEditorPage(
     }
 }
 
+private const val WORKSPACE_PREVIEW_HOST = "workspace.miorahub.local"
+
 @Composable
 private fun WorkspaceWebPreview(
+    workspaceId: String,
+    area: WorkspaceStorageArea,
+    path: String,
+    repository: WorkspaceRepository,
     content: String,
     isSvg: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val latestContent by rememberUpdatedState(content)
+    val normalizedCurrent = remember(path) { path.trimStart('/') }
+    val parentPrefix = remember(normalizedCurrent) {
+        normalizedCurrent.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+    }
+    val baseUrl = "https://$WORKSPACE_PREVIEW_HOST/$parentPrefix"
     val state = rememberWebViewState(
         data = content,
-        baseUrl = "https://workspace-preview.invalid/",
+        baseUrl = baseUrl,
         mimeType = if (isSvg) "image/svg+xml" else "text/html",
         settings = {
             allowFileAccess = false
@@ -195,5 +235,71 @@ private fun WorkspaceWebPreview(
             loadWithOverviewMode = true
         },
     )
+    val interceptor = remember(workspaceId, area, normalizedCurrent, repository) {
+        interceptor@{ request: WebResourceRequest ->
+            val url = request.url ?: return@interceptor null
+            if (!url.host.equals(WORKSPACE_PREVIEW_HOST, ignoreCase = true)) return@interceptor null
+            val rawPath = runCatching {
+                URLDecoder.decode((url.path ?: "").replace("+", "%2B"), "UTF-8")
+            }.getOrNull()?.trimStart('/') ?: return@interceptor emptyNotFoundResponse()
+            val resolved = runCatching {
+                if (area == WorkspaceStorageArea.FILES) {
+                    ProjectPaths.relative("/workspace/$rawPath")
+                } else {
+                    rawPath.takeIf {
+                        it.isNotBlank() && '\\' !in it && it.split('/').none { part -> part == ".." || part == "." || part.isEmpty() }
+                    } ?: error("Invalid path")
+                }
+            }.getOrNull() ?: return@interceptor emptyNotFoundResponse()
+
+            val bytes = if (resolved == normalizedCurrent) {
+                latestContent.toByteArray(Charsets.UTF_8)
+            } else {
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        ByteArrayOutputStream().also { out ->
+                            repository.exportFile(workspaceId, area, resolved, out)
+                        }.toByteArray()
+                    }
+                }.getOrNull() ?: return@interceptor emptyNotFoundResponse()
+            }
+            val mime = previewMimeType(resolved)
+            val charset = if (mime.startsWith("text/") || mime == "application/javascript" || mime == "application/json") "UTF-8" else null
+            WebResourceResponse(mime, charset, ByteArrayInputStream(bytes)).apply {
+                responseHeaders = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "no-store",
+                )
+            }
+        }
+    }
+    SideEffect {
+        state.requestInterceptor = interceptor
+    }
     WebView(state = state, modifier = modifier)
+}
+
+private fun emptyNotFoundResponse(): WebResourceResponse =
+    WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(ByteArray(0)))
+
+private fun previewMimeType(path: String): String {
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "html", "htm" -> "text/html"
+        "css" -> "text/css"
+        "js", "mjs", "cjs" -> "application/javascript"
+        "json", "map" -> "application/json"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "ico" -> "image/x-icon"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
+        "wasm" -> "application/wasm"
+        "md", "txt" -> "text/plain"
+        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
 }

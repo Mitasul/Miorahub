@@ -159,6 +159,7 @@ class ConversationSession(
                 val before = _state.value
                 before to update(transform)
             }
+            autoCompression.cancelIfChanged()
             persist(updated)
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
             // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
@@ -239,19 +240,31 @@ class ConversationSession(
     private val _activity = MutableStateFlow<SessionActivity?>(null)
     val activity: StateFlow<SessionActivity?> = _activity.asStateFlow()
 
-    /**
-     * 能否自动开始下一轮（收件箱派发、自动压缩）：任务槽空着，且这一轮没有在等工具审批。
-     * 压缩也占任务槽，所以压缩期间同样不会开始。
-     */
+    // 自动压缩不占回复任务槽，收件箱和语音可以继续。
     val canStartNextTurn: Boolean
         get() = _generationJob.value == null && !state.value.isAwaitingToolApproval
 
-    // 自动压缩已经为哪条回复试过；压缩失败后不再为同一条回复反复重试
+    internal val autoCompression = AutoCompression(this)
+
     @Volatile
-    var autoCompressedReplyId: Uuid? = null
+    private var backgroundJobs = 0
+
+    @Synchronized
+    internal fun trackBackgroundJob(job: Job) {
+        activeJobs.add(job)
+        backgroundJobs++
+        job.invokeOnCompletion {
+            synchronized(this) {
+                activeJobs.remove(job)
+                backgroundJobs--
+                if (refCount.get() <= 0) scheduleIdleCheck()
+            }
+        }
+        job.start()
+    }
 
     val isInUse: Boolean
-        get() = refCount.get() > 0 || _generationJob.value != null ||
+        get() = refCount.get() > 0 || _generationJob.value != null || backgroundJobs > 0 ||
             inbox.state.value.items.isNotEmpty()
 
     // 空闲检查任务
@@ -300,6 +313,7 @@ class ConversationSession(
 
     @Synchronized
     fun cancelJobs(): List<Job> = activeJobs.toList().also { jobs ->
+        autoCompression.cancel()
         // Cancel waiters first so a predecessor finishing cannot start the next approval.
         jobs.asReversed().forEach { it.cancel() }
     }
@@ -308,7 +322,7 @@ class ConversationSession(
         idleCheckJob?.cancel()
         idleCheckJob = scope.launch {
             delay(IDLE_TIMEOUT_MS)
-            if (refCount.get() <= 0 && !isGenerating) {
+            if (refCount.get() <= 0 && !isGenerating && backgroundJobs == 0) {
                 // 回收前把只改了内存的内容落库；落库失败就留在内存里，等下次释放引用或生成结束时再检查。
                 // 还没落过库的会话不在这里新建：只打开过、没发过消息的新会话不该留下记录
                 try {
@@ -344,7 +358,7 @@ enum class SessionActivity {
     /** 生成回复：发送、重新生成、审批后继续 */
     Generating,
 
-    /** 压缩上下文：手动或自动 */
+    /** 手动压缩，或已接近模型窗口上限，正在等后台摘要 */
     Compressing,
 }
 

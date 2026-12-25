@@ -4,9 +4,14 @@ import java.io.File
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.attribute.PosixFileAttributeView
 import kotlin.io.path.name
 
 class WorkspaceFileSystem(
@@ -49,30 +54,69 @@ class WorkspaceFileSystem(
         require(!file.exists() || overwrite) { "File already exists: $path" }
         require(!file.exists() || file.isFile) { "Path is not a file: $path" }
         file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
+        if (overwrite) {
+            val staged = File.createTempFile(".save-", ".tmp", file.parentFile)
+            try {
+                staged.writeBytes(bytes)
+                if (file.exists()) {
+                    val attributes = Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java)
+                    attributes?.readAttributes()?.let { Files.setPosixFilePermissions(staged.toPath(), it.permissions()) }
+                }
+                Files.move(staged.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally {
+                staged.delete()
+            }
+        } else {
+            val output = Files.newOutputStream(file.toPath(), CREATE_NEW)
+            try {
+                output.use { it.write(bytes) }
+            } catch (failure: Throwable) {
+                file.delete()
+                throw failure
+            }
+        }
         return file.toEntry(root)
     }
 
     fun importBytes(root: File, path: String, inputStream: InputStream): WorkspaceFileEntry {
         val file = resolvePath(root, path)
         file.parentFile?.mkdirs()
-        val target = if (!file.exists()) file else resolveConflict(file)
-        inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
-        return target.toEntry(root)
+        inputStream.use { input ->
+            var number = 0
+            while (true) {
+                val target = if (number == 0) file else file.numberedCopy(number)
+                val output = try {
+                    Files.newOutputStream(target.toPath(), CREATE_NEW)
+                } catch (_: FileAlreadyExistsException) {
+                    number++
+                    continue
+                }
+                try {
+                    output.use { input.copyTo(it) }
+                } catch (failure: Throwable) {
+                    target.delete()
+                    throw failure
+                }
+                return target.toEntry(root)
+            }
+        }
     }
 
-    private fun resolveConflict(file: File): File {
-        val stem = file.nameWithoutExtension
-        val ext = file.extension.let { if (it.isNotEmpty()) ".$it" else "" }
-        var n = 1
-        var candidate: File
-        do { candidate = File(file.parentFile, "$stem ($n)$ext"); n++ } while (candidate.exists())
-        return candidate
+    fun createDirectory(root: File, path: String): WorkspaceFileEntry {
+        val dir = resolvePath(root, path)
+        if (dir.exists()) throw WorkspacePathExistsException(path)
+        require(dir.mkdir()) { "Failed to create directory: $path" }
+        return dir.toEntry(root)
+    }
+
+    private fun File.numberedCopy(number: Int): File {
+        val suffix = extension.takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
+        return File(parentFile, "$nameWithoutExtension ($number)$suffix")
     }
 
     fun delete(root: File, path: String, recursive: Boolean = false): Boolean {
-        require(path.isNotBlank() && path != ".") { "Refusing to delete workspace root" }
         val file = resolvePath(root, path)
+        require(file != root.canonicalFile) { "Refusing to delete workspace root" }
         if (!file.exists()) return false
         return if (file.isDirectory) {
             require(recursive) { "Directory delete requires recursive = true" }
@@ -83,9 +127,12 @@ class WorkspaceFileSystem(
     }
 
     fun move(root: File, source: String, target: String, overwrite: Boolean = false): WorkspaceFileEntry {
-        require(source.isNotBlank() && source != ".") { "Refusing to move workspace root" }
         val sourceFile = resolvePath(root, source)
         val targetFile = resolvePath(root, target)
+        require(sourceFile != root.canonicalFile && targetFile != root.canonicalFile) { "Refusing to move workspace root" }
+        require(sourceFile != targetFile && !sourceFile.toPath().startsWith(targetFile.toPath())) {
+            "Cannot replace the source or its parent"
+        }
         require(sourceFile.exists()) { "Source does not exist: $source" }
         if (targetFile.exists()) {
             require(overwrite) { "Target already exists: $target" }
@@ -212,3 +259,6 @@ class WorkspaceFileSystem(
     private fun Path.relativeToString(): String =
         joinToString("/") { it.name }
 }
+
+/** 新建的目标已存在; 消息是英文, 界面自行本地化 */
+class WorkspacePathExistsException(path: String) : IllegalArgumentException("Path already exists: $path")

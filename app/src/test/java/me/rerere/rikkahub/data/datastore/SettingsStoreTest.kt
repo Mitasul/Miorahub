@@ -20,6 +20,12 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.PromptBlock
+import me.rerere.rikkahub.data.model.PromptPreset
+import me.rerere.rikkahub.data.model.promptPresetFor
+import me.rerere.rikkahub.data.model.removePromptPreset
+import me.rerere.rikkahub.data.model.savePromptPreset
+import me.rerere.rikkahub.data.model.selectPromptPreset
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +61,23 @@ class SettingsStoreTest {
     }
 
     private suspend fun reopened(): Settings = open().store.awaitLoaded()
+
+    @Test
+    fun `prompt library and assistant selection survive restart and removal`() = runBlocking {
+        val preset = PromptPreset(name = "Shared").saveBlock(PromptBlock(content = "new".repeat(10000)))
+        val store = open().store
+        store.update { settings ->
+            settings.savePromptPreset(preset).selectPromptPreset(settings.getCurrentAssistant().id, preset.id)
+        }
+        val restarted = open().store
+        val settings = restarted.awaitLoaded()
+        assertEquals(preset, settings.promptPresetFor(settings.getCurrentAssistant()))
+        assertEquals(preset.blocks.last().id, settings.promptPresets.single().blocks.last().id)
+        restarted.update { it.removePromptPreset(preset.id) }
+        val removed = reopened()
+        assertTrue(removed.promptPresets.isEmpty())
+        assertEquals(null, removed.getCurrentAssistant().promptPresetId)
+    }
 
     @Test
     fun `typing faster than the disk can write loses no keystroke`() = runBlocking {

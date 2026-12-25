@@ -24,6 +24,8 @@ data class AgentRequest(
     /** 最多请求模型的次数 */
     val maxSteps: Int = 256,
     val retry: RetryPolicy = RetryPolicy.NONE,
+    /** 后台正在总结已完成的工具步骤时，保留那条消息，后续输出写进新消息。 */
+    val continueLastAssistant: Boolean = true,
 )
 
 /** 调用方在循环各个节点上的介入点 */

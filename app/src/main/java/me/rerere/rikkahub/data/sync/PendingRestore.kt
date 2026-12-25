@@ -56,7 +56,9 @@ internal class PendingRestore(
                 val target = targetFile(entry.path)
                 val original = File(pending, "originals/${entry.path}")
                 val source = File(pending, "payload/${entry.path}")
-                if (entry.install && !source.exists()) {
+                if (entry.directory) {
+                    check(target.isDirectory || target.mkdirs()) { "Cannot create project directory" }
+                } else if (entry.install && !source.exists()) {
                     // A previous process already moved this source into place.
                     check(target.isFile) { "Interrupted restore is missing ${entry.path}" }
                 } else {
@@ -88,13 +90,16 @@ internal class PendingRestore(
 
     private fun buildEntries(): List<RestoreEntry> {
         val payload = File(pending, "payload")
-        val paths = payload.walkTopDown().filter { it.isFile }.map {
-            it.relativeTo(payload).invariantSeparatorsPath
-        }.toList().sorted()
-        val entries = paths.map { path ->
-            RestoreEntry(path, install = true, hadOriginal = targetFile(path).exists())
-        }.toMutableList()
-        if (paths.contains("database/${databaseFile.name}")) {
+        val entries = payload.walkTopDown().mapNotNull { staged ->
+            val path = staged.relativeTo(payload).invariantSeparatorsPath
+            if (!staged.isFile && !(staged.isDirectory && path.startsWith("files/workspaces/"))) {
+                return@mapNotNull null
+            }
+            val target = targetFile(path)
+            check(!target.exists() || target.isDirectory == staged.isDirectory) { "Conflicting restore path: $path" }
+            RestoreEntry(path, install = true, hadOriginal = target.exists(), directory = staged.isDirectory)
+        }.sortedBy { it.path }.toMutableList()
+        if (entries.any { it.path == "database/${databaseFile.name}" }) {
             // The new database is standalone. Keep the old DB's sidecars with the old DB only.
             for (suffix in listOf("-wal", "-shm", "-journal")) {
                 val path = "database/${databaseFile.name}$suffix"
@@ -109,6 +114,10 @@ internal class PendingRestore(
             val target = targetFile(entry.path)
             val original = File(pending, "originals/${entry.path}")
             val source = File(pending, "payload/${entry.path}")
+            if (entry.directory) {
+                if (!entry.hadOriginal) target.delete()
+                return@forEach
+            }
             if (entry.install && !source.exists() && target.exists()) move(target, source)
             if (original.exists()) move(original, target)
         }
@@ -132,16 +141,22 @@ internal class PendingRestore(
     }
 
     @Serializable
-    private data class RestoreEntry(val path: String, val install: Boolean, val hadOriginal: Boolean)
+    private data class RestoreEntry(
+        val path: String,
+        val install: Boolean,
+        val hadOriginal: Boolean,
+        val directory: Boolean = false,
+    )
 
     companion object {
         fun resolveInside(root: File, relativePath: String): File {
             require(relativePath.isNotBlank() && !relativePath.startsWith('/') &&
-                '\\' !in relativePath && relativePath.split('/').none { it == ".." || it == "." }) {
+                '\\' !in relativePath && relativePath.split('/').none { it == ".." || it == "." || it.isEmpty() || '\u0000' in it }) {
                 "Invalid backup file path: $relativePath"
             }
-            val target = File(root, relativePath).canonicalFile
-            require(target.path.startsWith(root.canonicalPath + File.separator)) {
+            val expected = File(root.canonicalFile, relativePath)
+            val target = expected.canonicalFile
+            require(target == expected && target.path.startsWith(root.canonicalPath + File.separator)) {
                 "Backup file is outside its target directory"
             }
             return target

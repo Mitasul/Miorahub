@@ -42,7 +42,31 @@ class BackupManager(
 ) {
     private val restoreMutex = Mutex()
 
-    suspend fun createBackup(includeDatabase: Boolean, includeFiles: Boolean): File = withContext(Dispatchers.IO) {
+    private val recovery = RecoveryBackup(context.noBackupFilesDir)
+    private val missingItems = File(context.filesDir, "import-missing.json")
+
+    suspend fun hasRecovery(): Boolean = withContext(Dispatchers.IO) { recovery.archive.isFile }
+
+    suspend fun restoreRecovery() = stageRestore(recovery.archive, includeDatabase = true, includeFiles = true)
+
+    suspend fun missingAfterImport(): List<String> = withContext(Dispatchers.IO) {
+        if (!missingItems.isFile) return@withContext emptyList()
+        val files = runCatching { json.decodeFromString<List<String>>(missingItems.readText()) }
+            .getOrDefault(emptyList())
+            .filterNot { File(context.filesDir, it).isFile }
+        val projects = database.workspaceDao().getAll().filter {
+            !it.isSsh() && !File(context.filesDir, "workspaces/${it.root}/files").isDirectory
+        }.map { it.name }
+        val result = projects + files
+        if (result.isEmpty()) missingItems.delete()
+        result
+    }
+
+    suspend fun createBackup(
+        includeDatabase: Boolean,
+        includeFiles: Boolean,
+        includeProjects: Boolean = false,
+    ): File = withContext(Dispatchers.IO) {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val archive = File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
         val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
@@ -59,7 +83,8 @@ class BackupManager(
                     addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
                 }
                 if (includeFiles) {
-                    for (folder in ATTACHMENT_FOLDERS) {
+                    for (folder in PortableAttachment.folders) {
+                        if (folder == FileFolders.IMAGES && !includeProjects) continue
                         val directory = File(context.filesDir, folder)
                         val files = if (folder in NESTED_ATTACHMENT_FOLDERS) {
                             directory.walkTopDown().asSequence()
@@ -79,6 +104,12 @@ class BackupManager(
                             addFile(zip, file, "$folder/$relative")
                         }
                     }
+                    if (includeProjects) {
+                        val coroutine = currentCoroutineContext()
+                        for (workspace in database.workspaceDao().getAll().filterNot { it.isSsh() }) {
+                            WorkspaceArchive.add(zip, context.filesDir, workspace.root) { coroutine.ensureActive() }
+                        }
+                    }
                 }
             }
             archive
@@ -90,77 +121,102 @@ class BackupManager(
         }
     }
 
-    suspend fun stageRestore(archive: File, includeDatabase: Boolean, includeFiles: Boolean) =
-        withContext(Dispatchers.IO) {
-            restoreMutex.withLock {
-                val restore = pendingRestore(context)
-                val staging = restore.createStagingDirectory()
-                try {
-                    val payload = File(staging, "payload")
-                    val stagedDatabase = File(payload, "database/${SQLiteConfiguration.DATABASE_NAME}")
-                    val stagedWal = File(stagedDatabase.path + "-wal")
-                    val seen = mutableSetOf<String>()
-                    var restoredEntries = 0
-                    ZipFile(archive).use { zip ->
-                        for (entry in zip.entries()) {
-                            currentCoroutineContext().ensureActive()
-                            if (entry.isDirectory) continue
-                            val target = when (entry.name) {
-                                "settings.json" -> File(staging, "settings.json")
-                                DatabaseBackup.ARCHIVE_DATABASE -> if (includeDatabase) stagedDatabase else null
-                                DatabaseBackup.WAL -> if (includeDatabase) stagedWal else null
-                                DatabaseBackup.SHM -> null // Rebuilt by SQLite; never restore shared-memory state.
-                                else -> if (includeFiles && isAttachment(entry.name)) {
-                                    PendingRestore.resolveInside(File(payload, "files"), entry.name)
-                                } else {
-                                    null
-                                }
-                            } ?: continue
-                            require(seen.add(entry.name)) { "Duplicate backup entry: ${entry.name}" }
-                            check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) {
-                                "Cannot create backup staging directory"
+    suspend fun stageRestore(
+        archive: File,
+        includeDatabase: Boolean,
+        includeFiles: Boolean,
+        keepRecovery: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        restoreMutex.withLock {
+            val restore = pendingRestore(context)
+            val staging = restore.createStagingDirectory()
+            try {
+                val payload = File(staging, "payload")
+                val stagedFiles = File(payload, "files")
+                val referenced = mutableSetOf<String>()
+                val paths = PortableAttachment(context.filesDir.absolutePath) { referenced.add(it) }
+                val stagedDatabase = File(payload, "database/${SQLiteConfiguration.DATABASE_NAME}")
+                val stagedWal = File(stagedDatabase.path + "-wal")
+                val seen = mutableSetOf<String>()
+                var restoredEntries = 0
+                ZipFile(archive).use { zip ->
+                    for (entry in zip.entries()) {
+                        currentCoroutineContext().ensureActive()
+                        val project = includeFiles && WorkspaceArchive.accepts(entry.name)
+                        if (entry.isDirectory) {
+                            if (project) {
+                                val dir = PendingRestore.resolveInside(stagedFiles, entry.name.removeSuffix("/"))
+                                check(dir.isDirectory || dir.mkdirs())
                             }
-                            zip.getInputStream(entry).use { input ->
-                                FileOutputStream(target).use { output ->
-                                    input.copyTo(output)
-                                    output.fd.sync()
-                                }
+                            continue
+                        }
+                        val target = when (entry.name) {
+                            "settings.json" -> File(staging, "settings.json")
+                            DatabaseBackup.ARCHIVE_DATABASE -> if (includeDatabase) stagedDatabase else null
+                            DatabaseBackup.WAL -> if (includeDatabase) stagedWal else null
+                            DatabaseBackup.SHM -> null // Rebuilt by SQLite; never restore shared-memory state.
+                            else -> if (project || includeFiles && isAttachment(entry.name)) {
+                                PendingRestore.resolveInside(stagedFiles, entry.name)
+                            } else {
+                                null
                             }
-                            restoredEntries++
+                        } ?: continue
+                        require(seen.add(entry.name)) { "Duplicate backup entry: ${entry.name}" }
+                        check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) {
+                            "Cannot create backup staging directory"
                         }
-                    }
-                    require(restoredEntries > 0) { "No selected data found in the backup" }
-                    require(!stagedWal.exists() || stagedDatabase.exists()) { "Backup WAL has no matching database" }
-                    if (stagedDatabase.exists()) {
-                        DatabaseBackup.normalize(context, stagedDatabase)
-                        // Reject unsupported schemas before publishing; run supported old migrations on the copy.
-                        val room = AppDatabaseFactory.create(context, stagedDatabase.absolutePath)
-                        try {
-                            DatabaseBackup.checkpoint(room.openHelper.writableDatabase)
-                        } finally {
-                            room.close()
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(target).use { output ->
+                                input.copyTo(output)
+                                output.fd.sync()
+                            }
                         }
-                        DatabaseBackup.removeSidecars(stagedDatabase)
+                        restoredEntries++
                     }
-
-                    val settingsFile = File(staging, "settings.json")
-                    if (settingsFile.exists()) {
-                        val migrated = SettingsJsonMigrator.migrate(settingsFile.readText())
-                        val settings = json.decodeFromString<Settings>(migrated)
-                        require(!settings.init) { "Backup contains uninitialized settings" }
-                        // Persist the migrated value once, including generated IDs, for restart/retry consistency.
-                        PendingRestore.writeDurably(
-                            settingsFile,
-                            json.encodeSettings(settings, json.launchCountOf(migrated))
-                        )
-                    }
-                    currentCoroutineContext().ensureActive()
-                    restore.publish(staging)
-                } finally {
-                    staging.deleteRecursively()
                 }
+                require(restoredEntries > 0) { "No selected data found in the backup" }
+                require(!stagedWal.exists() || stagedDatabase.exists()) { "Backup WAL has no matching database" }
+                if (stagedDatabase.exists()) {
+                    DatabaseBackup.normalize(context, stagedDatabase)
+                    // Reject unsupported schemas before publishing; run supported old migrations on the copy.
+                    val room = AppDatabaseFactory.create(context, stagedDatabase.absolutePath)
+                    try {
+                        val copy = room.openHelper.writableDatabase
+                        DatabaseBackup.rebaseAttachments(copy, paths)
+                        DatabaseBackup.checkpoint(copy)
+                    } finally {
+                        room.close()
+                    }
+                    DatabaseBackup.removeSidecars(stagedDatabase)
+                }
+
+                val settingsFile = File(staging, "settings.json")
+                if (settingsFile.exists()) {
+                    val migrated = SettingsJsonMigrator.migrate(settingsFile.readText())
+                    val settings = json.decodeFromString<Settings>(paths.rewriteJson(migrated))
+                    require(!settings.init) { "Backup contains uninitialized settings" }
+                    // Persist the migrated value once, including generated IDs, for restart/retry consistency.
+                    PendingRestore.writeDurably(
+                        settingsFile,
+                        json.encodeSettings(settings, json.launchCountOf(migrated))
+                    )
+                }
+                if (keepRecovery || archive == recovery.archive) {
+                    check(stagedFiles.isDirectory || stagedFiles.mkdirs())
+                    val missing = referenced.filterNot { File(stagedFiles, it).isFile || File(context.filesDir, it).isFile }
+                    PendingRestore.writeDurably(File(stagedFiles, missingItems.name), json.encodeToString(missing))
+                }
+                currentCoroutineContext().ensureActive()
+                if (keepRecovery) {
+                    recovery.replace(createBackup(includeDatabase = true, includeFiles = true, includeProjects = true))
+                }
+                currentCoroutineContext().ensureActive()
+                restore.publish(staging)
+            } finally {
+                staging.deleteRecursively()
             }
         }
+    }
 
     private fun createDatabaseSnapshot(destination: File) {
         try {
@@ -185,7 +241,7 @@ class BackupManager(
 
     private fun isAttachment(name: String): Boolean {
         val folder = name.substringBefore('/')
-        if (folder !in ATTACHMENT_FOLDERS || '/' !in name) return false
+        if (folder !in PortableAttachment.folders || '/' !in name) return false
         val relative = name.substringAfter('/')
         require(relative.isNotBlank()) { "Invalid backup attachment: $name" }
         require(folder in NESTED_ATTACHMENT_FOLDERS || '/' !in relative) { "Invalid backup attachment: $name" }
@@ -200,9 +256,6 @@ class BackupManager(
 
     companion object {
         private const val TAG = "BackupManager"
-
-        private val ATTACHMENT_FOLDERS =
-            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION)
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
         private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)

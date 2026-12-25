@@ -75,6 +75,7 @@ sealed interface BackgroundShellNoticeEvent {
         override val conversationId: Uuid,
         override val key: String,
         val notice: UIMessagePart.Notice,
+        val workspaceId: String,
     ) : BackgroundShellNoticeEvent
 
     /** 模型已经读到了全部输出或终止了命令, 还没发出的通知不用再发 */
@@ -175,8 +176,13 @@ class BackgroundShellManager(
     }
 
     /** 读取上次之后的新输出; [waitMillis] 大于 0 时先等待命令结束, 超时后照常返回 */
-    suspend fun readOutput(conversationId: Uuid, id: String, waitMillis: Long = 0): BackgroundShellOutput {
-        val handle = requireHandle(conversationId, id)
+    suspend fun readOutput(
+        conversationId: Uuid,
+        workspaceId: String,
+        id: String,
+        waitMillis: Long = 0,
+    ): BackgroundShellOutput {
+        val handle = requireHandle(conversationId, workspaceId, id)
         if (waitMillis > 0) {
             withTimeoutOrNull(waitMillis) { handle.exited.await() }
         }
@@ -186,17 +192,17 @@ class BackgroundShellManager(
             val (output, skipped) = withContext(Dispatchers.IO) { readNewOutput(handle, finished) }
             // 模型已经读到了全部输出, 结束通知就不用再发了
             if (finished) withdrawNotice(conversationId, id)
-            BackgroundShellOutput(requireTask(conversationId, id), output, skipped)
+            BackgroundShellOutput(requireTask(conversationId, workspaceId, id), output, skipped)
         }
     }
 
-    suspend fun kill(conversationId: Uuid, id: String): BackgroundShellTask {
-        val handle = requireHandle(conversationId, id)
+    suspend fun kill(conversationId: Uuid, workspaceId: String, id: String): BackgroundShellTask {
+        val handle = requireHandle(conversationId, workspaceId, id)
         terminate(handle)
         withTimeoutOrNull(KILL_EXIT_WAIT_MS) { handle.exited.await() }
         // 模型自己终止的命令不发结束通知
         withdrawNotice(conversationId, id)
-        return requireTask(conversationId, id)
+        return requireTask(conversationId, workspaceId, id)
     }
 
     /**
@@ -275,7 +281,7 @@ class BackgroundShellManager(
                 stoppedByUser -> buildStoppedNotice(context, task)
                 killed -> null
                 else -> buildNotice(context, task, tail)
-            }?.let { BackgroundShellNoticeEvent.Posted(task.conversationId, noticeKey(id), it) }
+            }?.let { BackgroundShellNoticeEvent.Posted(task.conversationId, noticeKey(id), it, task.workspaceId) }
         }
         notice?.let(_noticeEvents::tryEmit)
         handle.exited.complete(Unit)
@@ -298,14 +304,14 @@ class BackgroundShellManager(
         _noticeEvents.tryEmit(BackgroundShellNoticeEvent.Withdrawn(conversationId, noticeKey(id)))
     }
 
-    private fun requireTask(conversationId: Uuid, id: String): BackgroundShellTask =
-        _tasks.value[id]?.takeIf { it.conversationId == conversationId }
+    private fun requireTask(conversationId: Uuid, workspaceId: String, id: String): BackgroundShellTask =
+        _tasks.value[id]?.takeIf { it.conversationId == conversationId && it.workspaceId == workspaceId }
             ?: throw IllegalArgumentException(
                 "Unknown background command: $id. Background commands do not survive app restarts or conversation deletion."
             )
 
-    private fun requireHandle(conversationId: Uuid, id: String): Handle {
-        requireTask(conversationId, id)
+    private fun requireHandle(conversationId: Uuid, workspaceId: String, id: String): Handle {
+        requireTask(conversationId, workspaceId, id)
         return handles[id] ?: error("Unknown background command: $id")
     }
 

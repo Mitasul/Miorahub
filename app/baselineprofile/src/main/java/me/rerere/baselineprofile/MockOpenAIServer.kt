@@ -143,7 +143,7 @@ class MockOpenAIServer(private val port: Int = PORT) {
         private const val CHUNK_SIZE = 24
         private const val CHUNK_DELAY_MS = 20L
 
-        private const val TITLE = "Hello RikkaHub"
+        private const val TITLE = "Hello Miorahub"
         private const val SUGGESTIONS = "再举个例子\n解释一下代码\n换个写法"
 
         private val REASONING = """
@@ -154,7 +154,7 @@ class MockOpenAIServer(private val port: Int = PORT) {
         private val REPLY = """
             ## 收到你的消息
 
-            这是一段由 **mock 接口** 返回的回复，用来覆盖 *流式渲染* 路径，包含 `行内代码`、~~删除线~~ 和[链接](https://github.com/rikkahub/rikkahub)。
+            这是一段由 **mock 接口** 返回的回复，用来覆盖 *流式渲染* 路径，包含 `行内代码`、~~删除线~~ 和[链接](https://github.com/Mitasul/Miorahub)。
 
             ### 要点
 

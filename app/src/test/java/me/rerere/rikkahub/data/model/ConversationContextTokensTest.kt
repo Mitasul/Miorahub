@@ -74,6 +74,16 @@ class ConversationContextTokensTest {
     }
 
     @Test
+    fun `the request checkpoint takes precedence over the phone clock and total-only usage works`() {
+        val old = UIMessage.user("checkpoint").copy(isContextCheckpoint = true, createdAt = at(2))
+        val next = UIMessage.user("new").copy(isContextCheckpoint = true, createdAt = at(0))
+        val reply = assistantMessage(1, lastUsage = TokenUsage(totalTokens = 8_123)).copy(usageCheckpointId = old.id)
+        assertEquals(8_123, conversation(old, reply).lastContextTokens())
+        assertNull(conversation(old, next, reply).lastContextTokens())
+        assertNull(conversation(reply).lastContextTokens())
+    }
+
+    @Test
     fun `returns null without any reply`() {
         assertNull(conversation(UIMessage.user("hi")).lastContextTokens())
     }

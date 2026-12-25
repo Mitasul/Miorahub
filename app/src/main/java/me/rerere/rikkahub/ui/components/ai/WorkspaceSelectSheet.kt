@@ -21,26 +21,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
+import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.Codesandbox
+import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.Tick02
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
-import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.rikkahub.ui.pages.extensions.workspace.statusLabel
 
 @Composable
 internal fun WorkspaceSelectSheet(
-    assistant: Assistant,
+    project: WorkspaceEntity?,
     workspaces: List<WorkspaceEntity>,
-    onSelect: (String?) -> Unit,
+    onSelect: (String) -> Unit,
     onManage: () -> Unit,
     onDismiss: () -> Unit,
+    onCreateLocal: () -> Unit,
+    onCreateSsh: (() -> Unit)? = null,
+    onPickDirectory: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -68,17 +74,37 @@ internal fun WorkspaceSelectSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // 不绑定
+                if (project != null && project.shellStatus != WorkspaceShellStatus.FILES_MISSING.name) {
+                    WorkspaceSelectRow(
+                        title = stringResource(R.string.workspace_cwd_select_directory),
+                        icon = HugeIcons.FolderOpen,
+                        selected = false,
+                        onClick = onPickDirectory,
+                    )
+                }
                 WorkspaceSelectRow(
-                    title = stringResource(R.string.workspace_no_binding),
-                    selected = assistant.workspaceId == null,
-                    onClick = { onSelect(null) },
+                    title = stringResource(R.string.chat_page_new_local_project),
+                    selected = false,
+                    onClick = onCreateLocal,
                 )
+                if (onCreateSsh != null) {
+                    WorkspaceSelectRow(
+                        title = stringResource(R.string.workspace_ssh_editor_title_new),
+                        icon = HugeIcons.CloudServer,
+                        selected = false,
+                        onClick = onCreateSsh,
+                    )
+                }
                 workspaces.forEach { workspace ->
+                    val sshAddress = if (workspace.isSsh()) {
+                        workspace.sshSettings()?.let { "${it.username}@${it.host}" }
+                    } else null
+                    val subtitle = listOfNotNull(sshAddress, workspace.statusLabel()).joinToString(" · ")
                     WorkspaceSelectRow(
                         title = workspace.name,
-                        status = workspace.statusLabel(),
-                        selected = workspace.id == assistant.workspaceId?.toString(),
+                        icon = if (workspace.isSsh()) HugeIcons.CloudServer else HugeIcons.Codesandbox,
+                        status = subtitle,
+                        selected = workspace.id == project?.id,
                         onClick = { onSelect(workspace.id) },
                     )
                 }
@@ -115,11 +141,12 @@ private fun WorkspaceSelectRow(
     title: String,
     selected: Boolean,
     onClick: () -> Unit,
+    icon: ImageVector = HugeIcons.Codesandbox,
     status: String? = null,
 ) {
     ListItem(
         leadingContent = {
-            Icon(HugeIcons.Codesandbox, contentDescription = null)
+            Icon(icon, contentDescription = null)
         },
         headlineContent = {
             Text(
