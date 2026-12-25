@@ -33,6 +33,7 @@ import me.rerere.workspace.WorkspaceBackgroundCommand
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceConfig
 import me.rerere.workspace.WorkspaceFileEntry
+import me.rerere.workspace.WorkspaceFileSystem
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceShellStatus
@@ -151,7 +152,7 @@ class WorkspaceRepository(
             val root = nativeProject(id)
             ProjectPaths.check(root, source)
             ProjectPaths.check(root, target)
-            moveFile(id, WorkspaceStorageArea.FILES, source, target, overwrite)
+            WorkspaceFileSystem().move(root, source, target, overwrite)
         }
     }
 

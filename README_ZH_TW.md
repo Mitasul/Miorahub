@@ -1,37 +1,40 @@
 <div align="center">
-  <img src="docs/icon.png" alt="Miorahub 圖示" width="100" />
+  <img src="docs/icon.png" alt="Miorahub" width="96" />
   <h1>Miorahub</h1>
-
-原生 Android 大模型與智慧體用戶端，兼顧純粹自由的對話體驗與強大的本機 / VPS 工作區 🤖💬
-
-[English](README.md) | [简体中文](README_ZH_CN.md) | 繁體中文
+  <p>原生 Android 大模型與 Agent 用戶端</p>
+  <p>
+    <a href="README.md">English</a> · <a href="README_ZH_CN.md">简体中文</a> · <strong>繁體中文</strong>
+  </p>
+  <p>
+    <a href="https://github.com/Mitasul/Miorahub/releases">下載安裝檔 (Releases)</a> · <a href="https://discord.gg/KsrMzvCwX">Discord 社群</a>
+  </p>
 </div>
 
 <div align="center">
   <img src="docs/img/poster.png" alt="Miorahub" width="800" />
 </div>
 
-## 🚀 下載安裝
+## 簡介
 
-🔗 **[前往 GitHub Releases 下載最新 APK 安裝檔](https://github.com/Mitasul/Miorahub/releases)** · 💬 **[加入 Discord 社群](https://discord.gg/KsrMzvCwX)**
+Miorahub 是一款基於 Kotlin 與 Jetpack Compose 開發的原生 Android AI 用戶端，將日常多模型對話與面向程式碼、檔案及終端機的 Agent 工作區整合於同一應用程式中。
 
-> 支援直接覆蓋安裝過往 Miorahub 安裝檔，對話、供應商、記憶與工作區資料完整保留。
+## 主要功能
 
-## ✨ 核心特色
+- **多供應商接入**：支援 OpenAI、Google Gemini、Anthropic Claude、OpenRouter 等主流介面格式，支援自訂 Base URL、請求標頭與請求內容參數。
+- **對話與上下文管理**：支援長期記憶整理、跨對話歷史檢索、背景上下文自動壓縮，支援匯入 SillyTavern 角色卡與提示詞預設。
+- **多形態工作區**：支援在同一對話內切換對話模式與工作模式，提供三種工作區後端：
+  - **本機專案**：直接在 Android 本機讀寫、檢索與編輯檔案，內建多檔案 HTML / CSS / JS 本機即時預覽；
+  - **本機 Linux**：基於 PRoot 的本機 Linux 容器環境，支援完整命令列工具鏈；
+  - **遠端 SSH**：連線遠端 Linux / VPS 伺服器執行檔案與終端機操作。
+- **工具權限控制**：工作區支援依單一工具設定自動放行，亦支援開啟全域免審批（YOLO）模式。
+- **Phone Use**：工作模式下可透過 Android 無障礙服務讀取螢幕並輔助操作其他應用程式（支付與銀行類應用預設隔離）。
+- **擴充與渲染**：支援 MCP（Model Context Protocol）、Skills、多搜尋引擎接入（Exa、Tavily、Brave、LinkUp、Perplexity、智譜等）、影像與影片生成，以及 Markdown、程式碼高亮、LaTeX 與 Mermaid 渲染。
+- **備份與遷移**：支援完整本機資料備份與還原，相容 RikkaHub 備份檔遷入。
 
-- 🎨 **Material 3 Expressive 設計**：原生 Jetpack Compose 打造，流暢細膩的動畫與多語系介面。
-- 🔄 **純淨開放的多渠道支援**：完全開放自訂 API / Base URL / 標頭與請求內容（相容 OpenAI、Gemini、Claude 等），剔除一切強制鎖死或推廣渠道。
-- 💬 **純粹自由的對話模式**：
-  - 無過度防禦與無意義內容攔截，所有已啟用供應商皆可自由使用個人化長期記憶、跨對話依日期回顧與歷史搜尋；
-  - 支援於「`＋` → 壓縮歷史」自訂上下文自動壓縮門檻（預設 64K tokens），背景自動整理前文並保留原始訊息；
-  - 支援 SillyTavern（酒館）角色卡與提示詞預設 JSON 匯入、長按拖曳排序與草稿即時預覽，以及模型與歷史對話長按批次管理。
-- 🛠️ **全功能智慧體工作模式（本機 / Linux / SSH VPS）**：
-  - **本機輕量專案**：無需安裝 Linux，提供完整的檔案讀寫、局部編輯、搜尋、目錄管理與 `AGENTS.md` 自動注入，內建多檔案 HTML/CSS/JS/ES Module 本機即時預覽；
-  - **PRoot Linux 與遠端 SSH / VPS 工作區**：在同一對話中一鍵切換本機 Linux 沙盒或遠端 VPS 伺服器工作區；
-  - **⚡ YOLO 模式與細粒度自動審批**：支援工作區頂欄一鍵開啟 `YOLO` 全自動執行（含 MCP 工具）、依單一工具獨立設定自動放行，或於聊天審批卡片上一鍵點擊「始終允許」。
-- 📱 **Phone Use 操控手機**：工作模式 `＋` 面板內建 `Phone Use` 快捷開關與權限直達引導，支援 AI 讀屏與跨應用輔助操作（保留支付與銀行類敏感應用安全隔離）。
-- 🧩 **豐富生態擴充**：全面支援 MCP 服務、Skills 技能包、多搜尋引擎（Exa、Tavily、智譜、Brave、LinkUp、Perplexity 等）、圖片與影片生成、Markdown / LaTeX / Mermaid 渲染，以及舊版備份安全遷入（覆蓋前自動保留本機還原副本）。
+## 安裝說明
 
-## 📄 開源授權
+前往 [GitHub Releases](https://github.com/Mitasul/Miorahub/releases) 下載對應架構的 APK 安裝檔（一般 Android 裝置選擇 `arm64-v8a` 即可）。新版安裝檔支援直接覆蓋舊版安裝並保留本機資料。
 
-本專案基於上游 [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) 進行二次開發與深度客製，採用 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0) 授權開源。
+## 開源授權
+
+本專案基於 [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) 二次開發，採用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）授權開源。

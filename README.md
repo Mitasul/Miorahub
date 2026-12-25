@@ -1,37 +1,40 @@
 <div align="center">
-  <img src="docs/icon.png" alt="Miorahub Icon" width="100" />
+  <img src="docs/icon.png" alt="Miorahub" width="96" />
   <h1>Miorahub</h1>
-
-A native Android LLM & Agent client combining unrestricted chat with full-featured Local & SSH/VPS Workspaces 🤖💬
-
-[简体中文](README_ZH_CN.md) | [繁體中文](README_ZH_TW.md) | English
+  <p>Native Android LLM &amp; Agent Client</p>
+  <p>
+    <strong>English</strong> · <a href="README_ZH_CN.md">简体中文</a> · <a href="README_ZH_TW.md">繁體中文</a>
+  </p>
+  <p>
+    <a href="https://github.com/Mitasul/Miorahub/releases">Releases</a> · <a href="https://discord.gg/KsrMzvCwX">Discord</a>
+  </p>
 </div>
 
 <div align="center">
   <img src="docs/img/poster.png" alt="Miorahub" width="800" />
 </div>
 
-## 🚀 Download
+## Overview
 
-🔗 **[Download Latest APK from GitHub Releases](https://github.com/Mitasul/Miorahub/releases)** · 💬 **[Join Discord](https://discord.gg/KsrMzvCwX)**
+Miorahub is a native Android AI client built with Kotlin and Jetpack Compose, combining multi-provider LLM chat with local and remote agent workspaces.
 
-> Supports direct in-place upgrade over previous Miorahub builds with all chats, providers, memories, and workspaces preserved.
+## Features
 
-## ✨ Key Features
+- **Multi-Provider Support**: Compatible with OpenAI, Google Gemini, Anthropic Claude, OpenRouter, and custom endpoints with configurable Base URL, headers, and request body parameters.
+- **Chat & Context Management**: Long-term memory consolidation, dated cross-conversation recall, automatic background context compression, and SillyTavern character card / prompt preset import.
+- **Workspaces**: Switch between Chat Mode and Work Mode within a conversation across three workspace backends:
+  - **Local Project**: Direct file read, search, and edit on Android with live multi-file HTML / CSS / JS WebView preview;
+  - **Local Linux**: PRoot-based Linux container environment on device;
+  - **Remote SSH**: Connect to remote Linux / VPS hosts for file and shell operations.
+- **Tool Approval Controls**: Configure per-tool auto-approval or enable workspace-wide auto-execution (YOLO mode).
+- **Phone Use**: Accessibility-based screen reading and cross-app interaction in Work Mode, with built-in isolation for banking and payment apps.
+- **Extensions & Rendering**: MCP (Model Context Protocol), Skills, web search integration (Exa, Tavily, Brave, LinkUp, Perplexity, Zhipu, etc.), image & video generation, and Markdown, syntax highlighting, LaTeX, and Mermaid rendering.
+- **Backup & Migration**: Local backup export/import with support for migrating from RikkaHub backups.
 
-- 🎨 **Material 3 Expressive UI**: Built natively with Jetpack Compose for smooth animations and clean multi-language design.
-- 🔄 **Clean & Open Multi-Provider Support**: Full custom API / Base URL / headers / body customization (OpenAI, Google Gemini, Anthropic Claude, OpenRouter, etc.) with zero locked-in or promotional providers.
-- 💬 **Unrestricted Chat & Personalization**:
-  - Clean chat experience without intrusive client-side content filters; long-term memory, dated cross-chat recall, and history search work across any enabled provider;
-  - Configurable background context auto-compression under **`+ → Compress history`** (64K tokens by default) while keeping original messages intact;
-  - SillyTavern character card & prompt preset JSON import, drag-to-reorder prompt blocks with live draft preview, and batch management for models and conversations.
-- 🛠️ **Agentic Work Mode (Local Project / PRoot Linux / SSH VPS)**:
-  - **Native Local Projects**: Read, edit, search, move, and manage files directly on Android without Linux, complete with `AGENTS.md` context injection and live multi-file HTML/CSS/JS/ES Module WebView preview;
-  - **Local PRoot Linux & Remote SSH/VPS**: Seamlessly switch between local Linux containers and remote SSH/VPS servers right from the workspace picker;
-  - **⚡ YOLO Mode & Granular Auto-Approval**: Toggle workspace-wide `YOLO` auto-execution (including MCP tools) from the workspace bar, configure per-tool auto-approval switches, or tap **"Always Allow"** directly on pending tool cards.
-- 📱 **Phone Use**: Quick `Phone Use` toggle and permission guide right inside the Work Mode **`+`** sheet, enabling AI screen reading and cross-app automation (while keeping payment and banking apps isolated).
-- 🧩 **Rich Ecosystem**: MCP servers, Skills, integrated web search (Exa, Tavily, Zhipu, Brave, LinkUp, Perplexity, etc.), image & video generation, rich Markdown / LaTeX / Mermaid rendering, and backup migration with automatic local recovery snapshots.
+## Installation
 
-## 📄 License
+Download the latest APK from [GitHub Releases](https://github.com/Mitasul/Miorahub/releases) (`arm64-v8a` for most modern Android devices). In-place upgrades over previous Miorahub releases are supported with local data preserved.
 
-Customized based on [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) and licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+## License
+
+Developed based on [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) and licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
