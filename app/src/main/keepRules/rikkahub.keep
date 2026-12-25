@@ -10,9 +10,10 @@
 # Exception class names show up in error messages and logs; keep them readable.
 -keepnames class * extends java.lang.Throwable
 
-# Ktor references JVM-only management APIs from its debug detector.
+# Ktor references JVM-only management APIs and kotlin-reflect (excluded from runtime classpath) from unused reload/config paths.
 -dontwarn java.lang.management.ManagementFactory
 -dontwarn java.lang.management.RuntimeMXBean
+-dontwarn kotlin.reflect.**
 
 # SnakeYAML's JavaBean introspection references java.beans, which is unavailable on Android.
 -dontwarn java.beans.BeanInfo
