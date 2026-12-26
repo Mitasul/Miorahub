@@ -43,7 +43,10 @@ internal fun relativeProjectFolder(root: String, cwd: String?): String? {
     }
 }
 
-internal fun relativeHtmlPath(root: String, path: String): String? {
+internal fun relativeHtmlPath(root: String, path: String): String? =
+    relativeHtmlFilePath(root, path)?.takeIf(ProjectPaths::visible)
+
+internal fun relativeHtmlFilePath(root: String, path: String): String? {
     if (path.substringAfterLast('.', "").lowercase() !in setOf("html", "htm")) return null
     val relative = relativeProjectFolder(root, path) ?: return null
     return relative.takeIf { it.split('/').all(ProjectPaths::allowed) }

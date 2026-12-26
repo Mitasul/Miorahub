@@ -8,6 +8,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 一次 agent 运行的输入。
@@ -28,8 +30,17 @@ data class AgentRequest(
     val continueLastAssistant: Boolean = true,
 )
 
+/** 默认串行。只有显式声明的后台工具能和后续只读操作重叠，写操作前必须收齐。 */
+enum class ToolExecution { Ordered, ReadOnly, Background }
+
+class ToolCallId(val id: String) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ToolCallId>
+}
+
 /** 调用方在循环各个节点上的介入点 */
 interface AgentHooks {
+    fun executionOf(toolName: String): ToolExecution = ToolExecution.Ordered
+
     /**
      * 每次请求模型之前调用，返回这一步实际发出的消息和参数，系统提示词、上下文裁剪、输入转换都在这里做。
      *
@@ -100,7 +111,7 @@ sealed interface AgentFinishReason {
 /**
  * 运行 agent 循环：请求模型 → 执行工具 → 再请求模型，直到模型不再调用工具、有工具需要审批、调用方要求暂停或达到步数上限。
  *
- * 工具按调用顺序逐个执行，有任意一个需要审批时，同一批的工具都等审批后再一起执行。
+ * 工具默认按顺序执行。有任意一个需要审批时，同一批的工具都等审批后再一起执行。
  * 返回的 Flow 不切换调度器，Provider 请求和工具执行都在收集方的上下文里运行，需要时由调用方 flowOn。
  * 取消时直接抛出，最后一个 [AgentEvent.MessageUpdated] 就是取消前的状态，已经执行完的工具结果都在里面。
  */

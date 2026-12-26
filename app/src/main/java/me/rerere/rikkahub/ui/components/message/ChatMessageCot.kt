@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.SUB_AGENT_TOOL
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.modifier.shimmer
@@ -73,7 +74,9 @@ fun ThinkingStepsSummary(
     loading: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val activeStep = steps.lastOrNull()?.takeIf { loading && it.isRunning() }
+    val activeStep = if (!loading) null else steps.lastOrNull {
+        it is ThinkingStep.ToolStep && it.tool.toolName == SUB_AGENT_TOOL && it.isRunning()
+    } ?: steps.lastOrNull()?.takeIf { it.isRunning() }
     // 只在阶段变化时（换了思考标题、换了工具、进入汇总）播放切换动画；
     // 同一阶段内的更新（计时、流式参数）直接刷新，不触发动画
     AnimatedContent(
@@ -101,7 +104,7 @@ fun ThinkingStepsSummary(
             is ThinkingStep.ToolStep -> {
                 val tool = step.tool
                 SummaryText(
-                    text = ToolUIRegistry.resolve(tool.toolName).title(
+                    text = if (tool.toolName == SUB_AGENT_TOOL) activeAgentLabel(tool) else ToolUIRegistry.resolve(tool.toolName).title(
                         ToolUIContext(tool = tool, arguments = tool.inputAsJson(), content = null, loading = true)
                     ),
                     loading = true,

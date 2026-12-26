@@ -30,11 +30,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.EmptyModelResponseException
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -46,14 +50,20 @@ import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.SUB_AGENT_TOOL
+import me.rerere.rikkahub.data.ai.SubTask
+import me.rerere.rikkahub.data.ai.SubTaskResult
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
+import me.rerere.rikkahub.data.ai.retryPolicy
+import me.rerere.rikkahub.data.ai.runSubAgent
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.allowsBackgroundHistory
 import me.rerere.rikkahub.data.ai.isUserStatement
 import me.rerere.rikkahub.data.ai.tools.projectDocument
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.autoCompressAtTokens
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -64,6 +74,9 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.SubAgentConfig
+import me.rerere.rikkahub.data.model.activeSubAgents
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
@@ -323,8 +336,14 @@ class ChatService(
     fun getAutoCompressionFlow(conversationId: Uuid): StateFlow<Boolean> =
         sessionManager.getOrCreate(conversationId).autoCompression.active
 
+    fun getSubAgentMonitor(conversationId: Uuid) = sessionManager.getOrCreate(conversationId).subAgentMonitor
+
     fun stopAutoCompression(conversationId: Uuid) {
         sessionManager.get(conversationId)?.autoCompression?.cancel()
+    }
+
+    internal fun warnBackgroundUnavailable(conversationId: Uuid) {
+        Log.w(TAG, "Foreground service unavailable for conversation $conversationId")
     }
 
     private fun launchGenerationJob(
@@ -355,6 +374,10 @@ class ChatService(
 
     // ---- 初始化对话 ----
 
+    /** 会话是否已在内存中完成初始化加载 */
+    fun isSessionInitialized(conversationId: Uuid): Boolean =
+        sessionManager.get(conversationId)?.isInitialized == true
+
     /** 会话是否已经落库；内存里没有这个会话时按已落库处理 */
     fun isConversationPersisted(conversationId: Uuid): Boolean =
         sessionManager.snapshot().firstOrNull { it.id == conversationId }?.existsInDatabase ?: true
@@ -365,7 +388,9 @@ class ChatService(
      */
     suspend fun initializeConversation(conversationId: Uuid, assistantId: Uuid? = null) {
         withLoadedSession(conversationId, newConversationAssistantId = assistantId) { session ->
-            settingsStore.selectAssistant(session.state.value.assistantId)
+            withContext(Dispatchers.IO) {
+                settingsStore.selectAssistant(session.state.value.assistantId)
+            }
         }
     }
 
@@ -394,28 +419,29 @@ class ChatService(
     }
 
     // 带上助手的预设消息；[assistantId] 为空或助手已被删除时用当前助手
-    private suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation {
-        val settings = settingsStore.awaitLoaded()
-        val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
-        val base = Conversation.ofId(
-            id = conversationId,
-            assistantId = assistant.id,
-            newConversation = true
-        ).updateCurrentMessages(assistant.presetMessages)
-        return if (assistant.defaultWorkMode && assistant.workspaceId != null) {
-            base.withWorkMode(settings, assistant.workspaceId)
-        } else {
-            base
+    private suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation =
+        withContext(Dispatchers.IO) {
+            val settings = settingsStore.awaitLoaded()
+            val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
+            val base = Conversation.ofId(
+                id = conversationId,
+                assistantId = assistant.id,
+                newConversation = true
+            ).updateCurrentMessages(assistant.presetMessages)
+            if (assistant.defaultWorkMode && assistant.workspaceId != null) {
+                base.withWorkMode(settings, assistant.workspaceId)
+            } else {
+                base
+            }
         }
-    }
 
     // 引入会话配置之前创建的会话没有固定配置，加载时按助手当前的值补上，之后不再随助手变化。
-    private suspend fun loadConversation(conversationId: Uuid): Conversation? {
-        val conversation = conversationRepo.getConversationById(conversationId) ?: return null
+    private suspend fun loadConversation(conversationId: Uuid): Conversation? = withContext(Dispatchers.IO) {
+        val conversation = conversationRepo.getConversationById(conversationId) ?: return@withContext null
         // settingsFlow 在启动初期还是占位值，固定配置必须基于真实设置
         val bound = conversation.bindConfig(settingsStore.awaitLoaded())
         if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
-        return bound
+        bound
     }
 
     /**
@@ -638,7 +664,7 @@ class ChatService(
                 // 存成 user 节点：重新生成和分支都和普通消息一样
                 session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
                 session.flush()
-                runTurn(session, workTarget = target)
+                runTurn(session, workTarget = target, allowSubAgents = false)
                 _generationDoneFlow.emit(conversationId)
             } catch (e: ChatItemNotFoundException) {
                 Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
@@ -779,6 +805,7 @@ class ChatService(
         session: ConversationSession,
         regenerateNodeId: Uuid? = null,
         workTarget: WorkTarget? = session.state.value.workTarget,
+        allowSubAgents: Boolean = true,
     ): TurnResult {
         val conversationId = session.id
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
@@ -823,7 +850,31 @@ class ChatService(
             }
             val input = target.history.lastOrNull { it.role == MessageRole.USER && !it.isContextCheckpoint }
                 ?.takeIf { it.isUserStatement }
-            val turn = requestFactory.createContext(settings, conversation, executionTarget, input)
+            val subAgentConfig = if (allowSubAgents) conversation.activeSubAgents(executionTarget) else null
+            val turn = requestFactory.createContext(
+                settings = settings,
+                conversation = conversation,
+                workTarget = executionTarget,
+                userInput = input,
+                subAgentConfig = subAgentConfig,
+                monitor = session.subAgentMonitor,
+                onPrepareSubAgent = { childId, title, task, childModelId ->
+                    prepareSubAgentConversation(session.state.value, childId, title, task, childModelId)
+                },
+                onRunSubAgent = { childId, title, task, rolePrompt, childModel, childProvider, reads ->
+                    executeSubAgentConversation(
+                        parent = session.state.value,
+                        childId = childId,
+                        title = title,
+                        task = task,
+                        rolePrompt = rolePrompt,
+                        childModel = childModel,
+                        childProvider = childProvider,
+                        reads = reads,
+                        settings = settings,
+                    )
+                },
+            )
             if (remaining.isNotEmpty() && executionTarget != null) {
                 check(origin?.matchesWorkspace(turn.workspaceUpdatedAt) == true) {
                     context.getString(R.string.chat_page_project_changed)
@@ -834,11 +885,13 @@ class ChatService(
             } else {
                 turn.model.displayName
             }
-            warnIfToolsUnavailable(turn, conversationId)
+            warnIfToolsUnavailable(turn, conversationId, subAgentConfig != null)
 
             var finishReason: AgentFinishReason? = null
             val compression = session.autoCompression
             var lastCheckpoint = TimeSource.Monotonic.markNow()
+            var savedTools = false
+            var pendingAgents = false
             var compressionStarted = false
             var justCompressed = false
             var stepsUsed = 0
@@ -869,7 +922,7 @@ class ChatService(
                     )
                     var pausedMessage: UIMessage? = null
                     finishReason = null
-                    runAgent(segment, hooks).flowOn(Dispatchers.IO).collect { event ->
+                    runAgent(segment, hooks).coalesceStreamingUpdates().flowOn(Dispatchers.IO).collect { event ->
                         when (event) {
                             is AgentEvent.MessageUpdated -> {
                                 // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
@@ -895,11 +948,16 @@ class ChatService(
                                 appEventBus.tryEmit(
                                     AppEvent.ChatGenerationUpdate(conversationId, event.message, senderName)
                                 )
-                                // 平时等这一轮结束才落库，中途进程崩溃或被杀时整轮的操作都没了 (#2377)。
-                                // 工具执行完是完整的一步，只在这里存，不会把生成到一半的内容写进库
-                                if (event.message.endsWithExecutedTool() &&
-                                    lastCheckpoint.elapsedNow() >= TurnCheckpointInterval
+                                val delegating = turn.subAgents != null && event.message.parts.any {
+                                    it is UIMessagePart.Tool && it.toolName == SUB_AGENT_TOOL && it.startedAt != null && !it.isExecuted
+                                }
+                                // 保存首次完整工具结果及委派开始、结束的位置，其他长任务仍按间隔写入。
+                                val complete = event.message.endsWithExecutedTool()
+                                if ((!pendingAgents && delegating) ||
+                                    complete && (pendingAgents || !savedTools || lastCheckpoint.elapsedNow() >= TurnCheckpointInterval)
                                 ) {
+                                    pendingAgents = delegating
+                                    savedTools = savedTools || complete
                                     lastCheckpoint = TimeSource.Monotonic.markNow()
                                     saveTurnCheckpoint(session)
                                 }
@@ -951,14 +1009,19 @@ class ChatService(
                         AppEvent.ChatGenerationEnded(
                             conversationId = conversationId,
                             senderName = senderName,
-                            contentPreview = finished.currentMessages.lastOrNull()
-                                ?.toText()?.take(50)?.trim() ?: "",
+                            contentPreview = if (finishReason == AgentFinishReason.Completed) {
+                                finished.currentMessages.lastOrNull()?.toText()?.take(50)?.trim()
+                            } else null,
                         )
                     )
                 }
             }
 
             val reason = checkNotNull(finishReason)
+            if (reason == AgentFinishReason.StepLimitReached) {
+                reportFailure(session, IllegalStateException(context.getString(R.string.chat_page_task_step_limit)), R.string.error_title_generation)
+                return TurnResult.Failed
+            }
             if (canCompress && reason == AgentFinishReason.Completed && !compressionStarted && !justCompressed) {
                 startAutoCompression(session, turn, midTurn = false)
             }
@@ -974,6 +1037,13 @@ class ChatService(
         } catch (e: CancellationException) {
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             throw e
+        } catch (e: EmptyModelResponseException) {
+            reportFailure(
+                session,
+                IllegalStateException(context.getString(R.string.chat_page_task_empty_response), e),
+                R.string.error_title_generation,
+            )
+            return TurnResult.Failed
         } catch (e: InvalidMcpServerNamesException) {
             session.inbox.pause()
             addError(
@@ -1013,6 +1083,113 @@ class ChatService(
         }
     }
 
+    private suspend fun prepareSubAgentConversation(
+        parent: Conversation,
+        childId: Uuid,
+        title: String,
+        task: SubTask,
+        childModelId: Uuid? = null,
+    ) {
+        val childSession = sessionManager.acquire(childId)
+        try {
+            val base = parent.config ?: ConversationConfig()
+            val baseConfig = base.copy(
+                chatModelId = childModelId ?: base.chatModelId,
+                parentConversationId = parent.id,
+                subAgents = SubAgentConfig(),
+                lastDocument = null,
+                toolOrigin = null,
+            )
+            val initial = Conversation(
+                id = childId,
+                assistantId = parent.assistantId,
+                title = title,
+                messageNodes = listOf(UIMessage.user(task.task).toMessageNode()),
+                folderId = parent.folderId,
+                workspaceCwd = parent.workspaceCwd,
+                config = baseConfig,
+                newConversation = false,
+            )
+            childSession.initialize(
+                load = { conversationRepo.getConversationById(childId) },
+                create = { Conversation.ofId(childId, assistantId = parent.assistantId, newConversation = true) },
+            )
+            if (!childSession.existsInDatabase) {
+                childSession.update { initial }
+                withContext(Dispatchers.IO) {
+                    childSession.flush()
+                }
+            }
+        } finally {
+            childSession.release()
+        }
+    }
+
+    private suspend fun executeSubAgentConversation(
+        parent: Conversation,
+        childId: Uuid,
+        title: String,
+        task: SubTask,
+        rolePrompt: String?,
+        childModel: Model,
+        childProvider: ProviderSetting,
+        reads: List<Tool>,
+        settings: Settings,
+    ): SubTaskResult {
+        val childSession = sessionManager.acquire(childId)
+        val workerJob = currentCoroutineContext()[Job]
+        try {
+            if (!childSession.isInitialized || !childSession.existsInDatabase) {
+                prepareSubAgentConversation(parent, childId, title, task, childModel.id)
+            }
+            if (workerJob != null) {
+                childSession.setJob(workerJob, cancelPrevious = false)
+            }
+            val replyNodeId = Uuid.random()
+            val wrappedProvider = requestFactory.wrapSubAgentProvider(
+                childProvider = childProvider,
+                assistantId = parent.assistantId,
+                conversationId = childId,
+            )
+            val result = runSubAgent(
+                task = task,
+                rolePrompt = rolePrompt,
+                model = childModel,
+                provider = wrappedProvider,
+                setting = childProvider,
+                tools = reads,
+                retry = settings.retryPolicy(),
+                stream = true,
+                onEvent = { event ->
+                    when (event) {
+                        is AgentEvent.MessageUpdated -> {
+                            childSession.processingStatus.value = null
+                            childSession.update { it.upsertMessage(replyNodeId, event.message) }
+                            childSession.replyMessageId.value = event.message.id
+                        }
+                        is AgentEvent.Retrying -> {
+                            childSession.processingStatus.value = retryStatus(event.attempt)
+                        }
+                        is AgentEvent.Finished -> Unit
+                    }
+                },
+            )
+            return result.copy(
+                conversationId = childId.toString(),
+                title = title,
+            )
+        } finally {
+            withContext(NonCancellable) {
+                childSession.processingStatus.value = null
+                runCatching {
+                    childSession.tryUpdate { it.cancelInterruptedTools() }
+                    childSession.finishGeneration()
+                }
+                childSession.release()
+            }
+        }
+    }
+
     // 中途落库只是多一层保险，失败了不影响这一轮继续，结束时还会再存一次
     private suspend fun saveTurnCheckpoint(session: ConversationSession) {
         try {
@@ -1025,9 +1202,9 @@ class ChatService(
     }
 
     // 模型不支持工具调用时，搜索和 MCP 工具都不会生效，提醒一下
-    private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid) {
+    private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid, subAgentsRequested: Boolean) {
         if (ModelAbility.TOOL in turn.model.abilities) return
-        if (shouldUseExternalWebSearch(turn.assistant, turn.model) ||
+        if (subAgentsRequested || shouldUseExternalWebSearch(turn.assistant, turn.model) ||
             mcpManager.getAllAvailableTools(turn.assistant).isNotEmpty()
         ) {
             addError(
@@ -1248,7 +1425,7 @@ class ChatService(
     // ---- 聊天页配置 ----
 
     /**
-     * 聊天页对助手的修改：会话持有的字段只改当前会话，其余写回助手设置。
+     * 聊天页对助手的修改：已落库（已开始）的会话只改当前会话，未落库的新会话（含默认开启的任务草稿）同步写回助手设置。
      *
      * @param update 接收会话视角下的助手，返回修改后的助手
      */
@@ -1258,7 +1435,15 @@ class ChatService(
             val conversation = session.state.value
             val stored = settings.getStoredAssistantOf(conversation)
             val updated = update(settings.getAssistantOf(conversation))
-            val assistant = updated.withoutConversationFields(conversation, stored)
+            val assistant = if (!session.existsInDatabase) {
+                // 未落库的新会话即使因任务模式预填了 config，换模型/推理/MCP 等修改也应写回默认助手
+                updated.copy(
+                    defaultWorkMode = stored.defaultWorkMode,
+                    workspaceId = updated.workspaceId ?: stored.workspaceId,
+                )
+            } else {
+                updated.withoutConversationFields(conversation, stored)
+            }
             session.updateMetadata(
                 transform = { it.withAssistantUpdate(updated, settings) },
                 persist = conversationRepo::updateConversationConfig,
@@ -1296,7 +1481,9 @@ class ChatService(
                     },
                     persist = conversationRepo::updateConversationConfig,
                 )
-                return@withLoadedSession
+                if (session.existsInDatabase) {
+                    return@withLoadedSession
+                }
             }
             settingsStore.update { settings ->
                 val assistant = settings.getAssistantOf(conversation)
@@ -1360,6 +1547,27 @@ class ChatService(
                         }
                     )
                 }
+            }
+        }
+    }
+
+    suspend fun setSubAgents(conversationId: Uuid, config: SubAgentConfig) {
+        withLoadedSession(conversationId) { session ->
+            val settings = settingsStore.awaitLoaded()
+            val storedAssistant = settings.getStoredAssistantOf(session.state.value)
+            session.updateMetadata(
+                transform = { latest ->
+                    val bound = latest.bindConfig(settings)
+                    bound.copy(config = bound.config?.copy(subAgents = config))
+                },
+                persist = conversationRepo::updateConversationConfig,
+            )
+            settingsStore.update { latest ->
+                latest.copy(
+                    assistants = latest.assistants.map { item ->
+                        if (item.id == storedAssistant.id) item.copy(defaultSubAgents = config) else item
+                    }
+                )
             }
         }
     }
@@ -1446,6 +1654,10 @@ class ChatService(
     }
 
     suspend fun moveConversationToAssistant(conversationId: Uuid, assistantId: Uuid) {
+        val childIds = conversationRepo.getSubAgentConversationIdsOfParent(conversationId)
+        childIds.forEach { childId ->
+            if (childId != conversationId) moveConversationToAssistant(childId, assistantId)
+        }
         updateConversationMetadata(
             conversationId = conversationId,
             // 文件夹属于助手，移动后清除原助手的文件夹归属。
@@ -1459,6 +1671,10 @@ class ChatService(
      * 有 session 的会话先改内存，免得之后整份落库时写回旧的文件夹；没有的只改这一列，不必加载整个会话。
      */
     suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) {
+        val childIds = conversationRepo.getSubAgentConversationIdsOfParent(conversationId)
+        childIds.forEach { childId ->
+            if (childId != conversationId) moveConversationToFolder(childId, folderId)
+        }
         if (sessionManager.get(conversationId) == null) {
             conversationRepo.updateConversationFolderId(conversationId, folderId)
             // 写库期间页面可能刚好打开了这个会话，加载时读到的可能是旧值，再同步一次内存
@@ -1517,6 +1733,10 @@ class ChatService(
      * 还停在这个会话上的页面看到的是空会话，之后再发消息会新建记录，不会写回已删除的那条。
      */
     suspend fun deleteConversation(conversationId: Uuid) {
+        val childIds = conversationRepo.getSubAgentConversationIdsOfParent(conversationId)
+        childIds.forEach { childId ->
+            if (childId != conversationId) deleteConversation(childId)
+        }
         val session = sessionManager.getOrCreate(conversationId)
         discardQueuedMessages(session)
         session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
@@ -1677,6 +1897,5 @@ class ChatService(
     }
 }
 
-// 一批工具按顺序执行，最后一个有了结果就是都执行完了；模型开始回复后末尾是新内容，不再成立
 private fun UIMessage.endsWithExecutedTool(): Boolean =
-    (parts.lastOrNull() as? UIMessagePart.Tool)?.isExecuted == true
+    (parts.lastOrNull() as? UIMessagePart.Tool)?.isExecuted == true && parts.none { it is UIMessagePart.Tool && !it.isExecuted }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
@@ -48,6 +49,8 @@ import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
+import me.rerere.rikkahub.ui.components.richtext.rememberSmoothStreamingText
+import me.rerere.rikkahub.ui.components.richtext.smoothStreamingHeight
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.stepIconTint
@@ -101,17 +104,32 @@ private fun rememberReasoningState(
         )
     }
 
-    LaunchedEffect(reasoning.reasoning, loading) {
+    val hasReasoningText = reasoning.reasoning.isNotEmpty()
+    LaunchedEffect(hasReasoningText, loading) {
         if (loading) {
-            if (!state.expandState.expanded && settings.displaySetting.showThinkingContent && previewWhileLoading)
+            if (hasReasoningText &&
+                !state.expandState.expanded &&
+                settings.displaySetting.showThinkingContent &&
+                previewWhileLoading
+            ) {
                 state.expandState = ReasoningCardState.Preview
-            scrollState.animateScrollTo(scrollState.maxValue)
+            }
         } else {
             if (state.expandState.expanded) {
                 state.expandState = if (settings.displaySetting.autoCloseThinking)
                     ReasoningCardState.Collapsed
                 else
                     ReasoningCardState.Expanded
+            }
+        }
+    }
+
+    LaunchedEffect(loading, scrollState) {
+        if (loading) {
+            snapshotFlow { scrollState.maxValue }.collect { max ->
+                if (!scrollState.isScrollInProgress && scrollState.value != max) {
+                    scrollState.scrollTo(max)
+                }
             }
         }
     }
@@ -179,16 +197,23 @@ private fun ReasoningContent(
                 }
             }
     ) {
+        val rawReasoning = reasoning.reasoning.replaceRegexes(
+            assistant = assistant,
+            scope = AssistantAffectScope.ASSISTANT,
+            visual = true,
+        )
+        val smoothReasoning = rememberSmoothStreamingText(
+            content = rawReasoning,
+            streaming = loading,
+        )
         val reasoningContent = @Composable {
             MarkdownBlock(
-                content = reasoning.reasoning.replaceRegexes(
-                    assistant = assistant,
-                    scope = AssistantAffectScope.ASSISTANT,
-                    visual = true,
-                ),
+                content = smoothReasoning.text,
                 style = reasoningTextStyle,
-                streaming = loading,
-                modifier = Modifier.fillMaxSize(),
+                streaming = smoothReasoning.isRevealing,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .smoothStreamingHeight(active = smoothReasoning.isRevealing && !isPreview),
             )
         }
         // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择

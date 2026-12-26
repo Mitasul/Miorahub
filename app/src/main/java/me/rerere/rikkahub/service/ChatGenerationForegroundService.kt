@@ -7,15 +7,23 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.conversationIntent
+import me.rerere.rikkahub.data.event.AppEvent
+import me.rerere.rikkahub.data.event.AppEventBus
 import org.koin.android.ext.android.inject
 import kotlin.uuid.Uuid
 
@@ -76,6 +84,41 @@ class ChatGenerationForegroundService : Service() {
     private var isForeground = false
     private val appScope: AppScope by inject()
     private val chatService: ChatService by inject()
+    private val eventBus: AppEventBus by inject()
+    private val lifecycle get() = ProcessLifecycleOwner.get().lifecycle
+    private val visibilityObserver = LifecycleEventObserver { _, _ -> updatePower() }
+    private var progressJob: Job? = null
+    private val wakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MioraHub:ChatGeneration")
+            ?.apply { setReferenceCounted(false) }
+    }
+    private val power = GenerationPower(
+        hold = { timeout -> wakeLock?.acquire(timeout) },
+        release = { wakeLock?.let { if (it.isHeld) it.release() } },
+    )
+
+    override fun onCreate() {
+        super.onCreate()
+        lifecycle.addObserver(visibilityObserver)
+        progressJob = appScope.launch {
+            eventBus.events.collect { event ->
+                if (event is AppEvent.ChatGenerationUpdate && isForeground &&
+                    activeGenerations.values.any { it.conversationId == event.conversationId.toString() }
+                ) updatePower()
+            }
+        }
+    }
+
+    private fun updatePower() {
+        runCatching {
+            power.update(
+                running = isForeground && activeGenerations.isNotEmpty(),
+                visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                now = SystemClock.elapsedRealtime(),
+            )
+        }.onFailure { Log.w(TAG, "Could not update generation wake lock", it) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,7 +132,10 @@ class ChatGenerationForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        progressJob?.cancel()
+        lifecycle.removeObserver(visibilityObserver)
         activeGenerations.clear()
+        updatePower()
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
@@ -104,6 +150,7 @@ class ChatGenerationForegroundService : Service() {
             .distinct()
             .forEach { conversationId ->
                 appScope.launch {
+                    chatService.addError(IllegalStateException(getString(R.string.chat_page_task_timeout)), conversationId)
                     chatService.stopGeneration(conversationId)
                 }
             }
@@ -124,6 +171,7 @@ class ChatGenerationForegroundService : Service() {
     private fun release(intent: Intent, startId: Int) {
         intent.getStringExtra(EXTRA_GENERATION_ID)?.let(activeGenerations::remove)
         if (activeGenerations.isEmpty()) {
+            updatePower()
             // Only stop if no newer start request is queued. A pending ACQUIRE came from
             // startForegroundService(), and stopping before it calls startForeground() crashes
             // with ForegroundServiceDidNotStartInTimeException. onDestroy() removes the notification.
@@ -147,14 +195,21 @@ class ChatGenerationForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isForeground = true
+            updatePower()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enter foreground", e)
+            activeGenerations.values.map { it.conversationId }.distinct().forEach { id ->
+                chatService.warnBackgroundUnavailable(Uuid.parse(id))
+            }
             activeGenerations.clear()
+            updatePower()
             stopSelf()
         }
     }
 
     private fun stopService() {
+        activeGenerations.clear()
+        updatePower()
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false

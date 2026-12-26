@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.AiBrain01
 import me.rerere.hugeicons.stroke.ArrowDataTransferVertical
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.CloudServer
@@ -51,7 +52,9 @@ import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
-import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.SubAgentConfig
+import me.rerere.rikkahub.data.model.SubAgentScope
 import me.rerere.rikkahub.data.model.WorkDocument
 import me.rerere.rikkahub.data.model.htmlOutputs
 import me.rerere.rikkahub.data.model.relativeProjectFolder
@@ -150,8 +153,8 @@ internal fun ProjectPicker(
 
 private data class HtmlSource(val messageId: Uuid, val parts: List<String>)
 
-private fun Conversation.latestHtml(): HtmlSource? {
-    for (node in messageNodes.asReversed()) {
+private fun List<MessageNode>.latestHtml(): HtmlSource? {
+    for (node in asReversed()) {
         val message = node.currentMessage
         if (message.role != MessageRole.ASSISTANT) continue
         val snippets = message.parts.filterIsInstance<UIMessagePart.Text>().flatMap { htmlOutputs(it.text) }
@@ -162,13 +165,20 @@ private fun Conversation.latestHtml(): HtmlSource? {
 
 /**
  * 内嵌于 ChatInput 底栏的紧凑工作区胶囊按钮，替代原先外挂在输入框上方的厚重横栏。
+ * 流式生成期间只传入空 settledNodes 与稳定字段，避免任务模式下每收到一个 token 都重组整个输入框底栏。
  */
 @Composable
 internal fun WorkspaceInlineChip(
-    conversation: Conversation,
+    settledNodes: List<MessageNode>,
+    lastDocument: WorkDocument?,
+    workspaceCwd: String?,
     workspace: WorkspaceEntity?,
     repository: WorkspaceRepository,
     generating: Boolean,
+    subAgents: SubAgentConfig,
+    supportsTools: Boolean,
+    canSetSubAgents: Boolean,
+    onSetSubAgents: suspend (SubAgentConfig) -> Unit,
     scope: CoroutineScope,
     onChoose: () -> Unit,
     onSaved: suspend (WorkDocument) -> Unit,
@@ -176,20 +186,20 @@ internal fun WorkspaceInlineChip(
     val navigator = LocalNavController.current
     val toaster = LocalToaster.current
     val failure = stringResource(R.string.error_title_operation)
-    val source by produceState<HtmlSource?>(null, if (generating) null else conversation.messageNodes) {
-        value = if (generating) null else withContext(Dispatchers.Default) { conversation.latestHtml() }
+    val source by produceState<HtmlSource?>(null, generating, settledNodes) {
+        value = if (generating) null else withContext(Dispatchers.Default) { settledNodes.latestHtml() }
     }
-    val lastDoc = conversation.config?.lastDocument
-    val document = remember(lastDoc, workspace?.id, conversation.messageNodes) {
-        lastDoc?.takeIf { saved ->
+    val document = remember(lastDocument, workspace?.id, generating, settledNodes) {
+        lastDocument?.takeIf { saved ->
             saved.workspaceId.toString() == workspace?.id &&
-                conversation.messageNodes.any { it.currentMessage.id == saved.messageId }
+                (generating || settledNodes.any { it.currentMessage.id == saved.messageId })
         }
     }
-    val cwd = remember(workspace?.id, workspace?.type, conversation.workspaceCwd) {
-        workspace?.let { relativeProjectFolder(it.workspaceDir(), conversation.workspaceCwd) }
+    val cwd = remember(workspace?.id, workspace?.type, workspaceCwd) {
+        workspace?.let { relativeProjectFolder(it.workspaceDir(), workspaceCwd) }
     }
     var menuExpanded by remember { mutableStateOf(false) }
+    var showAgents by remember(workspace?.id, canSetSubAgents) { mutableStateOf(false) }
     var pickingHtml by remember(source, workspace?.id) { mutableStateOf(false) }
     var saving by remember(workspace?.id) { mutableStateOf(false) }
 
@@ -199,7 +209,7 @@ internal fun WorkspaceInlineChip(
         pickingHtml = false
         scope.launch {
             try {
-                val entry = repository.saveHtml(workspace.id, conversation.workspaceCwd, html.parts[part])
+                val entry = repository.saveHtml(workspace.id, workspaceCwd, html.parts[part])
                 onSaved(WorkDocument(Uuid.parse(workspace.id), html.messageId, entry.path, part))
                 navigator.navigate(Screen.WorkspaceFileEditor(workspace.id, WorkspaceStorageArea.FILES.name, entry.path))
             } catch (e: CancellationException) {
@@ -256,7 +266,7 @@ internal fun WorkspaceInlineChip(
             val groupCount = if (hasHtmlGroup) 2 else 1
 
             val showTerminal = workspace.supportsTerminal()
-            val primaryCount = if (showTerminal) 4 else 3
+            val primaryCount = if (showTerminal) 5 else 4
             val yoloEnabledToast = stringResource(R.string.workspace_yolo_enabled_toast)
             val yoloDisabledToast = stringResource(R.string.workspace_yolo_disabled_toast)
 
@@ -288,6 +298,22 @@ internal fun WorkspaceInlineChip(
                         onClick = {
                             menuExpanded = false
                             navigator.navigate(Screen.WorkspaceDetail(workspace.id, showFiles = true))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            val label = stringResource(R.string.chat_page_subagents)
+                            val stateText = stringResource(
+                                if (subAgents.isEnabled) R.string.chat_page_agent_on else R.string.chat_page_agent_off
+                            )
+                            Text("$label ($stateText)")
+                        },
+                        enabled = canSetSubAgents,
+                        leadingIcon = { Icon(HugeIcons.AiBrain01, null) },
+                        shape = MenuDefaults.itemShape(index = idx++, count = primaryCount).shape,
+                        onClick = {
+                            menuExpanded = false
+                            showAgents = true
                         },
                     )
                     if (showTerminal) {
@@ -366,6 +392,14 @@ internal fun WorkspaceInlineChip(
         }
     }
 
+    if (showAgents) {
+        SubAgentSheet(subAgents, supportsTools, onDismiss = { showAgents = false }) { config ->
+            scope.launch {
+                onSetSubAgents(config)
+                showAgents = false
+            }
+        }
+    }
     val html = source
     if (pickingHtml && html != null) {
         AlertDialog(

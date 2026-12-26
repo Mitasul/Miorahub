@@ -38,13 +38,16 @@ import androidx.compose.material3.adaptive.currentWindowDpSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,6 +59,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
@@ -65,6 +72,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -77,12 +85,15 @@ import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SubAgentConfig
+import me.rerere.rikkahub.ui.components.message.LocalSubAgentMonitor
 import me.rerere.rikkahub.data.model.workTarget
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
@@ -97,6 +108,7 @@ import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -110,15 +122,177 @@ import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
 import kotlin.uuid.Uuid
 
+/**
+ * 经典模式常驻宿主的会话级 ViewModelStore 管理器：
+ * - 同一会话进出二级设置页或旋转屏幕时保留原有 ChatVM；
+ * - 切换到新会话后立即清理旧会话的 ViewModelStore（触发旧会话草稿保存与引用释放）。
+ */
+class ClassicChatScopeVM : ViewModel() {
+    private val stores = LinkedHashMap<String, ViewModelStore>()
+
+    @Synchronized
+    fun ownerFor(conversationKey: String): ViewModelStoreOwner {
+        val store = stores.getOrPut(conversationKey) { ViewModelStore() }
+        return object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = store
+        }
+    }
+
+    @Synchronized
+    fun retainOnly(activeKey: String): List<String> {
+        val toEvict = stores.keys.filter { it != activeKey }
+        toEvict.forEach { key ->
+            stores.remove(key)?.clear()
+        }
+        return toEvict
+    }
+
+    @Synchronized
+    override fun onCleared() {
+        stores.values.forEach { it.clear() }
+        stores.clear()
+        super.onCleared()
+    }
+}
+
+/**
+ * 经典模式下的常驻聊天宿主：侧边抽屉（Modal/Permanent）与会话列表始终驻留，
+ * 点击会话时抽屉平滑收起、主区域原地切换会话，彻底消除整页销毁重建与分页列表重新挂载带来的卡顿。
+ */
+@Composable
+fun ClassicChatHost(chat: Screen.Chat) {
+    val navController = LocalNavController.current
+    val setting = LocalSettings.current
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val softwareKeyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch {
+            drawerState.close()
+        }
+    }
+
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) {
+            focusManager.clearFocus(force = true)
+            softwareKeyboardController?.hide()
+        }
+    }
+
+    val windowAdaptiveInfo = currentWindowDpSize()
+    val isBigScreen =
+        windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
+
+    LaunchedEffect(isBigScreen) {
+        if (isBigScreen && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+
+    val currentId = remember(chat.id) { Uuid.parse(chat.id) }
+    val scopeVm: ClassicChatScopeVM = koinViewModel()
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val owner = remember(scopeVm, chat.id) { scopeVm.ownerFor(chat.id) }
+
+    LaunchedEffect(scopeVm, chat.id) {
+        val evicted = scopeVm.retainOnly(chat.id)
+        evicted.forEach { saveableStateHolder.removeState(it) }
+    }
+
+    val paneContent: @Composable () -> Unit = {
+        key(chat.id) {
+            saveableStateHolder.SaveableStateProvider(chat.id) {
+                ChatConversationPane(
+                    id = currentId,
+                    text = chat.text,
+                    files = remember(chat.files) { chat.files.map { it.toUri() } },
+                    nodeId = remember(chat.nodeId) { chat.nodeId?.let { Uuid.parse(it) } },
+                    assistantId = remember(chat.assistantId) { chat.assistantId?.let { Uuid.parse(it) } },
+                    drawerState = drawerState,
+                    bigScreen = isBigScreen,
+                    imMode = false,
+                    viewModelStoreOwner = owner,
+                )
+            }
+        }
+    }
+
+    if (isBigScreen) {
+        PermanentNavigationDrawer(
+            drawerContent = {
+                ChatDrawerContent(
+                    navController = navController,
+                    currentConversationId = currentId,
+                    settings = setting,
+                )
+            }
+        ) {
+            paneContent()
+        }
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ChatDrawerContent(
+                    navController = navController,
+                    currentConversationId = currentId,
+                    settings = setting,
+                    onCloseDrawer = {
+                        if (drawerState.isOpen) {
+                            scope.launch { drawerState.close() }
+                        }
+                    },
+                )
+            }
+        ) {
+            paneContent()
+        }
+    }
+}
+
 @Composable
 fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, assistantId: Uuid? = null) {
-    val vm: ChatVM = koinViewModel(
-        parameters = {
-            parametersOf(id.toString(), assistantId?.toString())
-        }
-    )
     val navController = LocalNavController.current
-    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    // IM 模式下聊天页是从 Home 推进来的二级页面，不带抽屉；宽屏时它在首页右侧，不需要返回按钮
+    ChatConversationPane(
+        id = id,
+        text = text,
+        files = files,
+        nodeId = nodeId,
+        assistantId = assistantId,
+        drawerState = drawerState,
+        bigScreen = if (navController.isImMode) isHomeTwoPane() else false,
+        imMode = navController.isImMode,
+        viewModelStoreOwner = null,
+    )
+}
+
+@Composable
+private fun ChatConversationPane(
+    id: Uuid,
+    text: String?,
+    files: List<Uri>,
+    nodeId: Uuid?,
+    assistantId: Uuid?,
+    drawerState: DrawerState,
+    bigScreen: Boolean,
+    imMode: Boolean,
+    viewModelStoreOwner: ViewModelStoreOwner?,
+) {
+    val vm: ChatVM = if (viewModelStoreOwner != null) {
+        koinViewModel(
+            viewModelStoreOwner = viewModelStoreOwner,
+            parameters = { parametersOf(id.toString(), assistantId?.toString()) },
+        )
+    } else {
+        koinViewModel(
+            parameters = { parametersOf(id.toString(), assistantId?.toString()) },
+        )
+    }
+    val navController = LocalNavController.current
 
     val setting by vm.settings.collectAsStateWithLifecycle()
     val conversation by vm.conversation.collectAsStateWithLifecycle()
@@ -131,46 +305,11 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     // 新会话发出第一条消息前，跟随抽屉当前选中的文件夹（#2133）
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
     val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
-    // IM 模式没有抽屉，新会话不归入任何文件夹
-    val imMode = navController.isImMode
     LaunchedEffect(selectedFolderId, imMode) {
         vm.updateDraftFolder(if (imMode) null else selectedFolderId)
     }
 
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val softwareKeyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
-
-    // Handle back press when drawer is open
-    // IM 模式不显示抽屉：从打开的抽屉进设置再开启 IM 模式时，恢复出的抽屉状态仍是打开的，不能拦截返回
-    BackHandler(enabled = !imMode && drawerState.isOpen) {
-        scope.launch {
-            drawerState.close()
-        }
-    }
-
-    // Clear input focus so popup transitions cannot reopen the keyboard.
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
-            focusManager.clearFocus(force = true)
-            softwareKeyboardController?.hide()
-        }
-    }
-
-    val windowAdaptiveInfo = currentWindowDpSize()
-    val isBigScreen =
-        windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
-
-    // 进入大屏（永久抽屉）模式时重置抽屉状态为关闭，
-    // 避免从横屏旋转回竖屏后，模态抽屉残留为打开状态且无法关闭（#1304）
-    LaunchedEffect(isBigScreen) {
-        if (isBigScreen && drawerState.isOpen) {
-            drawerState.close()
-        }
-    }
-
     val startVoiceMode = rememberVoiceModeStarter(vm, setting)
-
     val inputState = vm.inputState
 
     // 处理传入的 files 和 text 参数，和草稿的先后由 VM 决定
@@ -178,112 +317,61 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         vm.applyIncomingContent(files, text?.base64Decode())
     }
 
-    val chatListState = rememberLazyListState()
-    LaunchedEffect(nodeId, conversation.messageNodes.size) {
-        if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
-            if (nodeId != null) {
-                val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
-                if (index >= 0) {
-                    chatListState.scrollToItem(index)
-                }
-            } else {
-                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+    // 数据库异步加载完成前先不挂载长消息列表，保证抽屉收起首帧零阻塞；
+    // 就绪瞬间同步读取 StateFlow 最新值（防止 collectAsStateWithLifecycle 慢一帧发射空列表导致初始索引算成 0），
+    // 直接以目标底部（或指定 nodeId）作为初始位置挂载，避免先渲染顶部几条再跳到底部的双重开销。
+    val isReady = vm.isConversationReady
+    val displayConversation = if (isReady) {
+        if (conversation.messageNodes.isEmpty()) vm.conversation.value else conversation
+    } else {
+        remember(id, conversation.assistantId) {
+            Conversation.ofId(id, assistantId = conversation.assistantId, newConversation = true)
+        }
+    }
+    val initialScrollIndex = remember(isReady, nodeId) {
+        val nodes = displayConversation.messageNodes
+        if (!isReady || nodes.isEmpty()) {
+            0
+        } else if (nodeId != null) {
+            nodes.indexOfFirst { it.id == nodeId }.coerceAtLeast(0)
+        } else {
+            nodes.size + 5
+        }
+    }
+    val chatListState = key(isReady) {
+        rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIndex)
+    }
+    // 从搜索/收藏跳转到当前已打开会话的指定消息节点时，同步滚动到位
+    LaunchedEffect(isReady, nodeId) {
+        if (isReady && nodeId != null) {
+            val index = displayConversation.messageNodes.indexOfFirst { it.id == nodeId }
+            if (index >= 0) {
+                chatListState.scrollToItem(index)
             }
-            vm.chatListInitialized = true
         }
     }
 
-    when {
-        // IM 模式下聊天页是从 Home 推进来的二级页面，不带抽屉；宽屏时它在首页右侧，不需要返回按钮
-        imMode -> {
-            ChatPageContent(
-                onStartVoiceMode = startVoiceMode,
-                inputState = inputState,
-                loadingJob = loadingJob,
-                processingStatus = processingStatus,
-                setting = setting,
-                conversation = conversation,
-                drawerState = drawerState,
-                navController = navController,
-                vm = vm,
-                chatListState = chatListState,
-                assistant = assistant,
-                currentChatModel = currentChatModel,
-                bigScreen = isHomeTwoPane(),
-                imMode = true,
-                errors = errors,
-                onDismissError = { vm.dismissError(it) },
-                onClearAllErrors = { vm.clearAllErrors() },
-            )
-        }
-
-        isBigScreen -> {
-            PermanentNavigationDrawer(
-                drawerContent = {
-                    ChatDrawerContent(
-                        navController = navController,
-                        current = conversation,
-                        vm = vm,
-                        settings = setting
-                    )
-                }
-            ) {
-                ChatPageContent(
-                    onStartVoiceMode = startVoiceMode,
-                    inputState = inputState,
-                    loadingJob = loadingJob,
-                    processingStatus = processingStatus,
-                    setting = setting,
-                    conversation = conversation,
-                    drawerState = drawerState,
-                    navController = navController,
-                    vm = vm,
-                    chatListState = chatListState,
-                    assistant = assistant,
-                    currentChatModel = currentChatModel,
-                    bigScreen = true,
-                    errors = errors,
-                    onDismissError = { vm.dismissError(it) },
-                    onClearAllErrors = { vm.clearAllErrors() },
-                )
-            }
-        }
-
-        else -> {
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ChatDrawerContent(
-                        navController = navController,
-                        current = conversation,
-                        vm = vm,
-                        settings = setting
-                    )
-                }
-            ) {
-                ChatPageContent(
-                    onStartVoiceMode = startVoiceMode,
-                    inputState = inputState,
-                    loadingJob = loadingJob,
-                    processingStatus = processingStatus,
-                    setting = setting,
-                    conversation = conversation,
-                    drawerState = drawerState,
-                    navController = navController,
-                    vm = vm,
-                    chatListState = chatListState,
-                    assistant = assistant,
-                    currentChatModel = currentChatModel,
-                    bigScreen = false,
-                    errors = errors,
-                    onDismissError = { vm.dismissError(it) },
-                    onClearAllErrors = { vm.clearAllErrors() },
-                )
-            }
-            BackHandler(drawerState.isOpen) {
-                scope.launch { drawerState.close() }
-            }
-        }
+    CompositionLocalProvider(LocalSubAgentMonitor provides vm.subAgentMonitor) {
+        ChatPageContent(
+            onStartVoiceMode = startVoiceMode,
+            inputState = inputState,
+            loadingJob = loadingJob,
+            processingStatus = processingStatus,
+            setting = setting,
+            conversation = displayConversation,
+            isConversationReady = isReady,
+            drawerState = drawerState,
+            navController = navController,
+            vm = vm,
+            chatListState = chatListState,
+            assistant = assistant,
+            currentChatModel = currentChatModel,
+            bigScreen = bigScreen,
+            imMode = imMode,
+            errors = errors,
+            onDismissError = { vm.dismissError(it) },
+            onClearAllErrors = { vm.clearAllErrors() },
+        )
     }
 }
 
@@ -297,6 +385,7 @@ private fun ChatPageContent(
     bigScreen: Boolean,
     imMode: Boolean = false,
     conversation: Conversation,
+    isConversationReady: Boolean = true,
     drawerState: DrawerState,
     navController: Navigator,
     vm: ChatVM,
@@ -336,12 +425,16 @@ private fun ChatPageContent(
     val storedAssistant = remember(setting.assistants, conversation.assistantId, assistant) {
         setting.assistants.find { it.id == conversation.assistantId } ?: assistant
     }
-    val conversationStarted = conversation.messageNodes.size > storedAssistant.presetMessages.size ||
+    val parentConversationId = conversation.config?.parentConversationId
+    val conversationStarted = parentConversationId != null ||
+        conversation.messageNodes.size > storedAssistant.presetMessages.size ||
         (conversation.messageNodes.isNotEmpty() && !conversation.newConversation)
 
+    val showModeSwitch = isConversationReady && !conversationStarted
+
     // 新建任务会话时若上次记录的工作区已被删除，自动回退绑定现有首个工作区
-    LaunchedEffect(conversation.id, conversationStarted, workTarget?.workspaceId, workspaces.size) {
-        if (!conversationStarted && workTarget != null && workspaces.isNotEmpty() && project == null) {
+    LaunchedEffect(isConversationReady, conversation.id, conversationStarted, workTarget?.workspaceId, workspaces.size) {
+        if (showModeSwitch && workTarget != null && workspaces.isNotEmpty() && project == null) {
             vm.setWorkMode(Uuid.parse(workspaces.first().id))
         }
     }
@@ -383,6 +476,10 @@ private fun ChatPageContent(
 
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
 
+    BackHandler(enabled = !previewMode && !imMode && !drawerState.isOpen && parentConversationId != null) {
+        parentConversationId?.let { navigateToChatPage(navController, it) }
+    }
+
     BackHandler(previewMode) {
         previewMode = false
     }
@@ -399,11 +496,11 @@ private fun ChatPageContent(
                     settings = setting,
                     assistant = assistant,
                     chatModel = currentChatModel,
-                    conversationStarted = conversationStarted,
+                    showModeSwitch = showModeSwitch,
                     workspaceName = if (workTarget != null) project?.name else null,
                     onMemoryExclusionChange = { excluded -> scope.launch { vm.setMemoryExclusion(excluded) } },
                     onModeChange = { working ->
-                        if (conversationStarted) return@TopBar
+                        if (!showModeSwitch) return@TopBar
                         val selected = assistant.workspaceId
                         when {
                             !working -> scope.launch { vm.setWorkMode(null) }
@@ -421,10 +518,18 @@ private fun ChatPageContent(
                             }
                         }
                     },
-                    conversation = conversation,
+                    conversationTitle = conversation.title,
+                    isWorkMode = workTarget != null,
+                    isSubAgentConversation = parentConversationId != null,
+                    hasMessages = conversation.messageNodes.isNotEmpty(),
+                    excludedFromMemory = conversation.config?.excludeFromMemory == true,
                     bigScreen = bigScreen,
                     drawerState = drawerState,
-                    onBack = if (imMode && !bigScreen) navController::popBackStack else null,
+                    onBack = when {
+                        parentConversationId != null -> ({ navigateToChatPage(navController, parentConversationId) })
+                        imMode && !bigScreen -> navController::popBackStack
+                        else -> null
+                    },
                     hazeState = hazeState,
                     showCapsuleBackground = listScrolledUnderTopBar,
                     onNewChat = {
@@ -462,11 +567,18 @@ private fun ChatPageContent(
                 ChatInput(
                     workspaceChip = {
                         if (workTarget != null) {
+                            val settledNodes = if (loadingJob != null) emptyList() else conversation.messageNodes
                             WorkspaceInlineChip(
-                                conversation = conversation,
+                                settledNodes = settledNodes,
+                                lastDocument = conversation.config?.lastDocument,
+                                workspaceCwd = conversation.workspaceCwd,
                                 workspace = project,
                                 repository = workspaceRepository,
                                 generating = loadingJob != null,
+                                subAgents = conversation.config?.subAgents ?: assistant.defaultSubAgents,
+                                supportsTools = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true,
+                                canSetSubAgents = parentConversationId == null && loadingJob == null,
+                                onSetSubAgents = vm::setSubAgents,
                                 scope = scope,
                                 onChoose = { choosingProject = true },
                                 onSaved = vm::recordDocument,
@@ -611,9 +723,14 @@ private fun ChatPageContent(
             onConfirm = {
                 showDeleteConfirm = false
                 scope.launch {
+                    val returnParentId = parentConversationId
                     vm.deleteConversation(conversation).join()
-                    // IM 模式删完回到会话列表，经典模式开一个新会话
-                    if (imMode) navController.popBackStack() else navigateToChatPage(navController)
+                    // 子 Agent 对话删完退回父对话，IM 模式删完回到会话列表，经典模式开一个新会话
+                    when {
+                        returnParentId != null -> navigateToChatPage(navController, returnParentId)
+                        imMode -> navController.popBackStack()
+                        else -> navigateToChatPage(navController)
+                    }
                 }
             },
             onDismiss = { showDeleteConfirm = false },
@@ -718,11 +835,15 @@ private fun TopBar(
     settings: Settings,
     assistant: Assistant,
     chatModel: Model?,
-    conversationStarted: Boolean,
+    showModeSwitch: Boolean,
     workspaceName: String?,
     onModeChange: (Boolean) -> Unit,
     onMemoryExclusionChange: (Boolean) -> Unit,
-    conversation: Conversation,
+    conversationTitle: String,
+    isWorkMode: Boolean,
+    isSubAgentConversation: Boolean = false,
+    hasMessages: Boolean,
+    excludedFromMemory: Boolean,
     drawerState: DrawerState,
     bigScreen: Boolean,
     onBack: (() -> Unit)?,
@@ -771,23 +892,26 @@ private fun TopBar(
             }
         },
         title = {
-            if (!conversationStarted) {
+            if (showModeSwitch) {
                 ChatModeSwitch(
-                    working = conversation.workTarget != null,
+                    working = isWorkMode,
                     onSwitch = onModeChange,
                 )
+            } else if (!isConversationTitleReady(showModeSwitch, hasMessages, conversationTitle)) {
+                Spacer(Modifier)
             } else {
-                val isTask = conversation.workTarget != null
                 Surface(
-                    onClick = { titleState.open(conversation.title) },
+                    onClick = { titleState.open(conversationTitle) },
                     color = Color.Transparent,
                 ) {
                     Column {
-                        val provider = chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
+                        val provider = remember(chatModel, settings.providers) {
+                            chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
+                        }
                         Text(
-                            text = conversation.title.ifBlank {
+                            text = conversationTitle.ifBlank {
                                 stringResource(
-                                    if (isTask) R.string.chat_page_work_mode else R.string.chat_page_new_chat
+                                    if (isWorkMode) R.string.chat_page_work_mode else R.string.chat_page_new_chat
                                 )
                             },
                             maxLines = 1,
@@ -795,11 +919,13 @@ private fun TopBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (chatModel != null && provider != null) {
-                            val prefix = if (isTask) {
-                                val wsSuffix = workspaceName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                                "${stringResource(R.string.chat_page_work_mode)}$wsSuffix"
-                            } else {
-                                assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+                            val prefix = when {
+                                isSubAgentConversation -> stringResource(R.string.chat_page_subagents)
+                                isWorkMode -> {
+                                    val wsSuffix = workspaceName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    "${stringResource(R.string.chat_page_work_mode)}$wsSuffix"
+                                }
+                                else -> assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
                             }
                             Text(
                                 text = "$prefix / ${chatModel.displayName} (${provider.name})",
@@ -830,11 +956,11 @@ private fun TopBar(
                     Icon(HugeIcons.MessageAdd01, stringResource(R.string.chat_page_new_conversation))
                 }
                 ChatPageMenu(
-                    enabled = conversation.messageNodes.isNotEmpty(),
-                    excludedFromMemory = conversation.config?.excludeFromMemory == true,
+                    enabled = hasMessages,
+                    excludedFromMemory = excludedFromMemory,
                     onMemoryExclusionChange = onMemoryExclusionChange,
-                    title = conversation.title,
-                    onRename = { titleState.open(conversation.title) },
+                    title = conversationTitle,
+                    onRename = { titleState.open(conversationTitle) },
                     onShowOverview = onShowOverview,
                     onExport = onExport,
                     onDelete = onDelete,
@@ -879,6 +1005,12 @@ private fun TopBar(
         )
     }
 }
+
+private fun isConversationTitleReady(
+    showModeSwitch: Boolean,
+    hasMessages: Boolean,
+    conversationTitle: String,
+): Boolean = !showModeSwitch && (hasMessages || conversationTitle.isNotBlank())
 
 // 第一条消息发送之前也能把会话排除在个性化之外。
 @Composable

@@ -35,8 +35,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
@@ -96,6 +99,7 @@ import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPromptPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRequestPage
 import me.rerere.rikkahub.ui.pages.backup.BackupPage
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
+import me.rerere.rikkahub.ui.pages.chat.ClassicChatHost
 import me.rerere.rikkahub.ui.pages.debug.DebugPage
 import me.rerere.rikkahub.ui.pages.extensions.ExtensionsPage
 import me.rerere.rikkahub.ui.pages.extensions.PromptPage
@@ -148,6 +152,7 @@ import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.utils.CrashHandler
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.openUsageAccessSettings
 import okhttp3.OkHttpClient
 import org.koin.android.ext.android.inject
@@ -166,11 +171,20 @@ fun conversationIntent(context: Context, conversationId: String): Intent =
         putExtra(EXTRA_CONVERSATION_ID, conversationId)
     }
 
+private val ScreenChatSaver = Saver<Screen.Chat, String>(
+    save = { JsonInstant.encodeToString(it) },
+    restore = { raw ->
+        runCatching { JsonInstant.decodeFromString<Screen.Chat>(raw) }
+            .getOrElse { Screen.Chat(id = Uuid.random().toString()) }
+    },
+)
+
 class RouteActivity : ComponentActivity() {
     private val okHttpClient by inject<OkHttpClient>()
     private val settingsStore by inject<SettingsStore>()
     private val mediaCreationRepository by inject<MediaCreationRepository>()
     private var navStack: MutableList<NavKey>? = null
+    private var currentNavigator: Navigator? = null
     private val pendingIntents = ArrayDeque<Intent>()
 
     // Volume key listener registry — last registered handler wins
@@ -260,15 +274,11 @@ class RouteActivity : ComponentActivity() {
             )
             else -> mediaCreationDestination(intent)
                 ?: intent.getStringExtra(EXTRA_CONVERSATION_ID)?.let { conversationId ->
-                    val chat = Screen.Chat(conversationId)
-                    val navigator = Navigator(backStack)
-                    // IM 模式下聊天页要紧挨着栈底的 Home，宽屏才能并排显示
-                    if (navigator.isImMode) {
-                        if (navigator.currentChat?.id != conversationId) navigator.navigateToChat(chat)
-                        null
-                    } else {
-                        chat
+                    val navigator = currentNavigator ?: Navigator(backStack)
+                    if (navigator.currentChat?.id != conversationId) {
+                        navigator.navigateToChat(Screen.Chat(conversationId))
                     }
+                    null
                 }
         }
         if (destination != null && backStack.lastOrNull() != destination) {
@@ -310,23 +320,31 @@ class RouteActivity : ComponentActivity() {
         }
         val migrationState by DatabaseMigrationTracker.state.collectAsStateWithLifecycle()
 
+        val initialChatId = remember {
+            if (readBooleanPreference("create_new_conversation_on_start", true)) {
+                Uuid.random().toString()
+            } else {
+                readStringPreference(
+                    "lastConversationId",
+                    Uuid.random().toString()
+                ) ?: Uuid.random().toString()
+            }
+        }
+        val classicChatState = rememberSaveable(stateSaver = ScreenChatSaver) {
+            mutableStateOf(Screen.Chat(id = initialChatId))
+        }
+
         // IM 模式开关放在 SharedPreferences 里：启动时 Settings 可能还没读完，栈底要同步决定
         val startScreen = if (readBooleanPreference(IM_MODE_PREFERENCE, false)) {
             Screen.Home
         } else {
-            Screen.Chat(
-                id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
-                    Uuid.random().toString()
-                } else {
-                    readStringPreference(
-                        "lastConversationId",
-                        Uuid.random().toString()
-                    ) ?: Uuid.random().toString()
-                }
-            )
+            Screen.ClassicChat
         }
 
         val backStack = rememberNavBackStack(startScreen)
+        val navigator = remember(backStack, classicChatState) {
+            Navigator(backStack, classicChatState)
+        }
         val imMode by remember(backStack) { derivedStateOf { backStack.firstOrNull() == Screen.Home } }
         // IM 模式宽屏时首页和聊天页并排；返回键先关掉右侧的会话，和手机上从聊天页返回首页一致
         val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>(
@@ -335,6 +353,7 @@ class RouteActivity : ComponentActivity() {
         )
         SideEffect {
             navStack = backStack
+            currentNavigator = navigator
             while (pendingIntents.isNotEmpty()) {
                 handleIntent(pendingIntents.removeFirst())
             }
@@ -342,7 +361,7 @@ class RouteActivity : ComponentActivity() {
 
         SharedTransitionLayout {
             CompositionLocalProvider(
-                LocalNavController provides Navigator(backStack),
+                LocalNavController provides navigator,
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
                 LocalToaster provides toastState,
@@ -382,6 +401,13 @@ class RouteActivity : ComponentActivity() {
                                 slideOutHorizontally { it }
                         },
                         entryProvider = entryProvider {
+                            entry<Screen.ClassicChat>(
+                                metadata = NavDisplay.transitionSpec { fadeIn() togetherWith fadeOut() } +
+                                    NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
+                            ) {
+                                ClassicChatHost(chat = classicChatState.value)
+                            }
+
                             entry<Screen.Chat>(
                                 // 经典模式下聊天页是栈底，切换会话用淡入淡出；
                                 // IM 模式下它是从 Home 推进来的二级页面，宽屏时作为 Home 右侧的详情栏
@@ -699,6 +725,10 @@ class RouteActivity : ComponentActivity() {
 const val IM_MODE_PREFERENCE = "im_mode"
 
 sealed interface Screen : NavKey {
+    /** 经典模式下的常驻聊天宿主：固定在栈底，切换对话时复用侧边抽屉与背景，避免整页销毁重建 */
+    @Serializable
+    data object ClassicChat : Screen
+
     /** IM 模式的首页（会话 / 助手 tab），只在 IM 模式下作为栈底出现 */
     @Serializable
     data object Home : Screen

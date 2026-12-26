@@ -9,12 +9,15 @@ import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.ToolExecution
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -42,10 +45,13 @@ import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.SubAgentConfig
 import me.rerere.rikkahub.data.model.ToolOrigin
 import me.rerere.rikkahub.data.model.WorkTarget
 import me.rerere.rikkahub.data.model.workTarget
@@ -63,7 +69,7 @@ private const val TAG = "ChatRequestFactory"
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
  */
-class ChatTurnContext(
+class ChatTurnContext internal constructor(
     val settings: Settings,
     val assistant: Assistant,
     val model: Model,
@@ -75,6 +81,7 @@ class ChatTurnContext(
     val memories: List<MemoryFile>,
     val recall: DatedRecall?,
     val tools: List<Tool>,
+    internal val subAgents: SubAgents? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -107,12 +114,33 @@ class ChatRequestFactory(
         return origin.matchesWorkspace(workspaceRepository.getById(target.workspaceId.toString())?.updatedAt)
     }
 
+    internal fun wrapSubAgentProvider(
+        childProvider: ProviderSetting,
+        assistantId: Uuid,
+        conversationId: Uuid,
+    ) = usageRecorder.wrap(
+        providerManager.getProviderByType(childProvider),
+        UsageTag(UsageSource.SUBAGENT, assistantId, conversationId),
+    )
+
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
     suspend fun createContext(
         settings: Settings,
         conversation: Conversation,
         workTarget: WorkTarget? = conversation.workTarget,
         userInput: UIMessage? = null,
+        subAgentConfig: SubAgentConfig? = null,
+        monitor: SubAgentMonitor? = null,
+        onPrepareSubAgent: suspend (childConversationId: Uuid, title: String, task: SubTask, childModelId: Uuid?) -> Unit = { _, _, _, _ -> },
+        onRunSubAgent: (suspend (
+            childConversationId: Uuid,
+            title: String,
+            task: SubTask,
+            rolePrompt: String?,
+            childModel: Model,
+            childProvider: ProviderSetting,
+            reads: List<Tool>,
+        ) -> SubTaskResult)? = null,
     ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
         val configured = settings.getAssistantOf(conversation)
@@ -133,6 +161,60 @@ class ChatRequestFactory(
         } else {
             emptyList()
         }
+        val baseTools = chatToolFactory.createTools(
+            settings = settings,
+            assistant = assistant,
+            model = model,
+            conversationId = conversation.id,
+            memoryInput = userInput?.toText(),
+            workspaceCwd = workTarget?.cwd,
+            workspace = workspace,
+        )
+        val agents = if (subAgentConfig != null && monitor != null && workspace != null && ModelAbility.TOOL in model.abilities) {
+            val childModel = if (subAgentConfig.modelId == null) model else settings.findModelById(subAgentConfig.modelId)
+            val childProvider = childModel?.findProvider(settings.providers)
+            val roles = buildMap {
+                for (role in subAgentConfig.roles) {
+                    val template = settings.getAssistantById(role.assistantId) ?: continue
+                    val name = template.name.trim().take(80)
+                    if (name.isBlank()) continue
+                    var alias = name
+                    var number = 2
+                    while (containsKey(alias)) alias = "$name (${number++})"
+                    put(alias, SubAgentRolePrompt(role.description.take(240), template.systemPrompt))
+                }
+            }
+            val reads = if (childModel != null && ModelAbility.TOOL in childModel.abilities) {
+                subAgentReadTools(workspace, workspaceRepository, workTarget.cwd, parentTools = baseTools)
+            } else {
+                emptyList()
+            }
+            SubAgents(
+                config = subAgentConfig,
+                monitor = monitor,
+                roles = roles,
+                canRead = reads.isNotEmpty(),
+                onPrepareConversation = { childId, title, task ->
+                    onPrepareSubAgent(childId, title, task, childModel?.id)
+                },
+            ) { childId, title, task, prompt ->
+                if (childModel == null || childModel.type != ModelType.CHAT || childProvider == null || !childProvider.enabled) {
+                    SubTaskResult("model_unavailable", conversationId = childId.toString(), title = title)
+                } else if (onRunSubAgent != null) {
+                    onRunSubAgent(childId, title, task, prompt, childModel, childProvider, reads)
+                } else {
+                    runSubAgent(
+                        task = task,
+                        rolePrompt = prompt,
+                        model = childModel,
+                        provider = wrapSubAgentProvider(childProvider, assistant.id, childId),
+                        setting = childProvider,
+                        tools = reads,
+                        retry = settings.retryPolicy(),
+                    )
+                }
+            }
+        } else null
         return ChatTurnContext(
             settings = settings,
             assistant = assistant,
@@ -146,15 +228,8 @@ class ChatRequestFactory(
             recall = settings.recallFor(assistant, conversation, userInput) {
                 conversationRepository.getRecentConversations(assistant.id, limit = 12)
             },
-            tools = chatToolFactory.createTools(
-                settings = settings,
-                assistant = assistant,
-                model = model,
-                conversationId = conversation.id,
-                memoryInput = userInput?.toText(),
-                workspaceCwd = workTarget?.cwd,
-                workspace = workspace,
-            ),
+            tools = if (agents != null) baseTools + agents.tool() else baseTools,
+            subAgents = agents,
         )
     }
 
@@ -182,6 +257,9 @@ class ChatRequestFactory(
             retry = turn.settings.retryPolicy(),
         )
         val hooks = object : AgentHooks {
+            override fun executionOf(toolName: String): ToolExecution =
+                if (turn.subAgents == null) ToolExecution.Ordered else subAgentExecution(toolName)
+
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
                 return buildStep(turn, messages, processingStatus)
@@ -298,20 +376,24 @@ class ChatRequestFactory(
     }
 }
 
-private val compressionOverrides = setOf(
+private val isolatedOverrides = setOf(
     "tools", "tool_choice", "tool_config", "toolconfig", "functions", "function_call",
     "max_tokens", "max_output_tokens", "max_completion_tokens", "previous_response_id", "conversation",
+    "messages", "input", "contents", "system", "instructions", "session_id",
 )
 
 internal fun compressionParams(model: Model, assistant: Assistant, maxTokens: Int): TextGenerationParams =
+    isolatedParams(model, maxTokens, assistant)
+
+internal fun isolatedParams(model: Model, maxTokens: Int, assistant: Assistant? = null): TextGenerationParams =
     TextGenerationParams(
         model = model.copy(tools = emptySet()),
         maxTokens = maxTokens,
-        customHeaders = (assistant.customHeaders + model.customHeaders).filterNot {
+        customHeaders = (assistant?.customHeaders.orEmpty() + model.customHeaders).filterNot {
             it.name.equals("session-id", ignoreCase = true)
         },
-        customBody = (assistant.customBodies + model.customBodies).filterNot {
-            it.key.lowercase() in compressionOverrides
+        customBody = (assistant?.customBodies.orEmpty() + model.customBodies).filterNot {
+            it.key.lowercase() in isolatedOverrides
         },
     )
 

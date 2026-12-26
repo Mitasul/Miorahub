@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.rikkahub.data.ai.SubAgentMonitor
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.recoverInterruptedTools
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -70,6 +72,7 @@ class ConversationSession(
         private set
 
     val inbox = ConversationInbox()
+    val subAgentMonitor = SubAgentMonitor()
 
     /**
      * 页面切换和 SSE 重连只加载一次。[load] 返回 null 表示数据库里没有这个会话，改用 [create] 新建。
@@ -82,10 +85,10 @@ class ConversationSession(
         initializationMutex.withLock {
             if (isInitialized) return
             val loaded = load()
-            val conversation = loaded ?: create()
+            val conversation = loaded?.recoverInterruptedTools() ?: create()
             require(conversation.id == id)
             writeMutex.withLock {
-                lastWritten = conversation
+                lastWritten = loaded ?: conversation
                 existsInDatabase = loaded != null
             }
             synchronized(this) {

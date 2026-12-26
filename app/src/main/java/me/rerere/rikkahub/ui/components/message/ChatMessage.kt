@@ -86,6 +86,8 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
+import me.rerere.rikkahub.ui.components.richtext.rememberSmoothStreamingText
+import me.rerere.rikkahub.ui.components.richtext.smoothStreamingHeight
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.components.ui.FaviconRow
@@ -444,31 +446,37 @@ private fun MessagePartsBlock(
                                     )
                                 }
                             } else {
+                                val rawContent = part.text.replaceRegexes(
+                                    assistant = assistant,
+                                    scope = AssistantAffectScope.ASSISTANT,
+                                    visual = true,
+                                )
+                                val smooth = rememberSmoothStreamingText(
+                                    content = rawContent,
+                                    streaming = streamingText,
+                                )
                                 if (settings.displaySetting.showAssistantBubble) {
-                                    val content = part.text.replaceRegexes(
-                                        assistant = assistant,
-                                        scope = AssistantAffectScope.ASSISTANT,
-                                        visual = true,
-                                    )
                                     val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph
                                     // 拆成多个气泡只影响显示，消息本身还是一条
-                                    val paragraphs = remember(content, splitByParagraph) {
+                                    val paragraphs = remember(smooth.text, splitByParagraph) {
                                         if (splitByParagraph) {
-                                            splitMarkdownParagraphs(content).ifEmpty { listOf(content) }
+                                            splitMarkdownParagraphs(smooth.text).ifEmpty { listOf(smooth.text) }
                                         } else {
-                                            listOf(content)
+                                            listOf(smooth.text)
                                         }
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         paragraphs.fastForEachIndexed { index, paragraph ->
+                                            val activeBubble = smooth.isRevealing && index == paragraphs.lastIndex
                                             key(index) {
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                                                    modifier = Modifier.smoothStreamingHeight(active = activeBubble),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
-                                                        streaming = streamingText && index == paragraphs.lastIndex,
+                                                        streaming = activeBubble,
                                                         onClickCitation = handleClickCitation,
                                                     )
                                                 }
@@ -477,13 +485,10 @@ private fun MessagePartsBlock(
                                     }
                                 } else {
                                     MarkdownBlock(
-                                        content = part.text.replaceRegexes(
-                                            assistant = assistant,
-                                            scope = AssistantAffectScope.ASSISTANT,
-                                            visual = true,
-                                        ),
-                                        streaming = streamingText,
+                                        content = smooth.text,
+                                        streaming = smooth.isRevealing,
                                         onClickCitation = handleClickCitation,
+                                        modifier = Modifier.smoothStreamingHeight(active = smooth.isRevealing),
                                     )
                                 }
                             }

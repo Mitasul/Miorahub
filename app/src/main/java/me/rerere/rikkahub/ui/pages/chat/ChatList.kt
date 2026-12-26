@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -49,10 +48,10 @@ import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.packInts
 import androidx.compose.ui.zIndex
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -273,13 +272,17 @@ private fun ChatListNormal(
         }
     }
 
-    fun List<LazyListItemInfo>.isAtBottom(): Boolean {
-        val lastItem = lastOrNull() ?: return false
-        val inputBarHeight = with(density) { innerPadding.calculateBottomPadding().toPx() }
-        val lastPos = lastItem.offset + lastItem.size
-        val inputPos = (state.layoutInfo.viewportEndOffset - inputBarHeight.roundToInt())
-        // println("lastPos = $lastPos, inputPos = $inputPos  | ${lastPos <= inputPos - 8}")
-        return lastPos <= inputPos - 8
+    // 跟随回复模式下保持贴底状态：用户主动上滑才脱离贴底，滑回底部或未可继续下滚时恢复贴底；
+    // 避免单次代码块/长分块增长超过阈值导致 isAtBottom 误判脱离自动跟随而截断末行。
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (scrolling, canForward) ->
+            if (!canForward) {
+                stickToBottom = true
+            } else if (scrolling && !scrollAnchor.selfScrolling) {
+                stickToBottom = false
+            }
+        }
     }
 
     // 聊天选择
@@ -318,10 +321,14 @@ private fun ChatListNormal(
             .fillMaxSize(),
     ) {
         // 停在底部时跟随输出；有置顶的用户消息时回复在它下面展开，不跟随
+        // 监听最后一个可见项（ScrollBottomKey）的像素偏移与 canScrollForward，每增长 1px 都即时平滑贴底
         LaunchedEffect(state) {
-            snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
-                if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null) {
-                    if (visibleItemsInfo.isAtBottom()) {
+            snapshotFlow {
+                val last = state.layoutInfo.visibleItemsInfo.lastOrNull()
+                state.canScrollForward to (if (last != null) packInts(last.index, last.offset) else 0L)
+            }.collect { (canForward, _) ->
+                if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
+                    if (canForward) {
                         state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
                     }
                 }
@@ -358,7 +365,8 @@ private fun ChatListNormal(
             ) {
             itemsIndexed(
                 items = conversation.messageNodes,
-                key = { index, item -> item.id },
+                key = { _, item -> item.id.toString() },
+                contentType = { _, item -> item.role },
             ) { index, node ->
                 Column(
                     modifier = if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier,
@@ -468,10 +476,15 @@ private fun ChatListNormal(
                     .zIndex(5f)
             )
 
-            // 完成选择
+            // 完成选择（仅在进入多选时才提取节点 ID 列表，避免流式输出时每帧分配新列表）
+            val allNodeIds = if (selectionState.selecting) {
+                remember(conversation.messageNodes) { conversation.messageNodes.map { it.id } }
+            } else {
+                emptyList()
+            }
             ChatSelectionToolbar(
                 state = selectionState,
-                allIds = conversation.messageNodes.map { it.id },
+                allIds = allNodeIds,
                 onConfirm = {
                     selectionState.selecting = false
                     if (conversation.messageNodes.any { it.id in selectedItems }) {
@@ -483,7 +496,13 @@ private fun ChatListNormal(
                     .offset(y = -(48).dp),
             )
 
-            // 导出对话框
+            // 导出对话框（仅在展开时才过滤消息，避免流式输出时每帧遍历全部节点）
+            val exportMessages = if (showExportSheet) {
+                val selectedSet = selectedItems.toSet()
+                conversation.messageNodes.filter { it.id in selectedSet }.map { it.currentMessage }
+            } else {
+                emptyList()
+            }
             ChatExportSheet(
                 visible = showExportSheet,
                 onDismissRequest = {
@@ -491,8 +510,7 @@ private fun ChatListNormal(
                     selectedItems.clear()
                 },
                 conversation = conversation,
-                selectedMessages = conversation.messageNodes.filter { it.id in selectedItems }
-                    .map { it.currentMessage }
+                selectedMessages = exportMessages
             )
 
             val captureProgress = LocalScrollCaptureInProgress.current

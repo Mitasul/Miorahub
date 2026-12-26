@@ -22,7 +22,7 @@ import me.rerere.rikkahub.data.model.SshWorkspaceDraft
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.model.normalizeStorageMountPath
-import me.rerere.rikkahub.data.model.relativeHtmlPath
+import me.rerere.rikkahub.data.model.relativeHtmlFilePath
 import me.rerere.rikkahub.data.model.relativeProjectFolder
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.SecretCipher
@@ -181,6 +181,7 @@ class WorkspaceRepository(
         useRegex: Boolean = false,
         caseSensitive: Boolean = false,
         limit: Int = 50,
+        includeHidden: Boolean = true,
     ): List<ProjectSearchMatch> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "query must not be blank" }
         val root = nativeProject(id)
@@ -194,9 +195,12 @@ class WorkspaceRepository(
         val matches = mutableListOf<ProjectSearchMatch>()
         val tree = baseDir.walkTopDown()
             .onEnter { dir ->
-                dir == root || (ProjectPaths.allowed(dir.name) && !Files.isSymbolicLink(dir.toPath()))
+                dir == root || ((includeHidden || !dir.name.startsWith('.')) &&
+                    ProjectPaths.allowed(dir.name) && !Files.isSymbolicLink(dir.toPath()))
             }
         for (file in tree) {
+            currentCoroutineContext().ensureActive()
+            if (!includeHidden && file.name.startsWith('.')) continue
             if (matches.size >= maxResults) break
             if (!file.isFile || Files.isSymbolicLink(file.toPath())) continue
             if (!ProjectPaths.allowed(file.name) || file.length() > 1024 * 1024) continue
@@ -576,7 +580,7 @@ class WorkspaceRepository(
         expectedText: String? = null,
     ): WorkspaceFileEntry {
         val workspace = dao.getById(id) ?: error("Workspace not found: $id")
-        val relative = relativeHtmlPath(workspace.workspaceDir(), path)
+        val relative = relativeHtmlFilePath(workspace.workspaceDir(), path)
         if (!workspace.isSsh() && relative != null) {
             return projectLock.withLock {
                 withContext(Dispatchers.IO) {

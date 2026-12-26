@@ -4,6 +4,8 @@ import java.io.File
 import java.nio.file.Files
 
 internal object ProjectPaths {
+    fun visible(relative: String): Boolean = relative.split('/').none { it.startsWith('.') }
+
     fun allowed(name: String): Boolean =
         name.isNotBlank() && name != "." && name != ".." &&
             name.none { it == '/' || it == '\\' || it.isISOControl() }

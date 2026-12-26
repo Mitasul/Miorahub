@@ -118,9 +118,9 @@ import kotlin.uuid.Uuid
 @Composable
 fun ChatDrawerContent(
     navController: Navigator,
-    vm: ChatVM,
     settings: Settings,
-    current: Conversation,
+    currentConversationId: Uuid,
+    onCloseDrawer: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -131,6 +131,7 @@ fun ChatDrawerContent(
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = activity)
 
     val conversations = drawerVm.conversations.collectAsLazyPagingItems()
+    val subAgentsByParent by drawerVm.subAgentsByParent.collectAsStateWithLifecycle()
     val folders by drawerVm.folders.collectAsStateWithLifecycle()
     val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
     val memoryDreaming by drawerVm.memoryDreaming.collectAsStateWithLifecycle()
@@ -150,13 +151,11 @@ fun ChatDrawerContent(
             }
     }
 
-    val conversationJobs by vm.conversationJobs.collectAsStateWithLifecycle(
-        initialValue = emptyMap(),
-    )
+    val generatingIds by drawerVm.generatingIds.collectAsStateWithLifecycle()
 
     // 昵称编辑状态
     val nicknameEditState = useEditState<String> { newNickname ->
-        vm.updateSettings {
+        drawerVm.updateSettings {
             it.copy(
                 displaySetting = it.displaySetting.copy(
                     userNickname = newNickname
@@ -212,7 +211,7 @@ fun ChatDrawerContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (updateChecksEnabled && !BuildConfig.IS_PLAY_STORE) {
-                val updateState by vm.updateState.collectAsStateWithLifecycle()
+                val updateState by drawerVm.updateState.collectAsStateWithLifecycle()
                 UpdateCard(updateState)
             }
 
@@ -233,7 +232,7 @@ fun ChatDrawerContent(
                     name = settings.displaySetting.userNickname.ifBlank { stringResource(R.string.user_default_name) },
                     value = settings.displaySetting.userAvatar,
                     onUpdate = { newAvatar ->
-                        vm.updateSettings {
+                        drawerVm.updateSettings {
                             it.copy(
                                 displaySetting = it.displaySetting.copy(
                                     userAvatar = newAvatar
@@ -300,7 +299,7 @@ fun ChatDrawerContent(
                 ConversationSortButton(
                     sortOrder = settings.displaySetting.conversationSortOrder,
                     onSortOrderChange = { sortOrder ->
-                        vm.updateSettings {
+                        drawerVm.updateSettings {
                             it.copy(
                                 displaySetting = it.displaySetting.copy(
                                     conversationSortOrder = sortOrder
@@ -315,11 +314,27 @@ fun ChatDrawerContent(
         }
     }
 
-    val loadedConversations = remember(conversations.itemSnapshotList) {
-        conversations.itemSnapshotList.items.mapNotNull { (it as? ConversationListItem.Item)?.conversation }
+    // 仅在多选模式下才读取 Paging 快照构建会话集合，避免平时每次重组都调用 itemSnapshotList 分配新快照与 HashSet
+    val loadedConversations = if (selectionMode) {
+        val snapshot = conversations.itemSnapshotList
+        remember(snapshot, subAgentsByParent) {
+            val topLevel = snapshot.items.mapNotNull { (it as? ConversationListItem.Item)?.conversation }
+            val subChats = topLevel.flatMap { parent -> subAgentsByParent[parent.id].orEmpty() }
+            (topLevel + subChats).distinctBy { it.id }
+        }
+    } else {
+        emptyList()
     }
-    val validIds = remember(loadedConversations) { loadedConversations.mapTo(HashSet()) { it.id } }
-    val activeSelectedIds = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
+    val validIds = if (selectionMode) {
+        remember(loadedConversations) { loadedConversations.mapTo(HashSet()) { it.id } }
+    } else {
+        emptySet()
+    }
+    val activeSelectedIds = if (selectionMode) {
+        remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
+    } else {
+        emptySet()
+    }
 
     if (selectionMode && loadedConversations.isEmpty()) {
         selectionMode = false
@@ -343,9 +358,10 @@ fun ChatDrawerContent(
             }
 
             ConversationList(
-                current = current,
+                currentConversationId = currentConversationId,
                 conversations = conversations,
-                conversationJobs = conversationJobs.keys,
+                subAgentsByParent = subAgentsByParent,
+                conversationJobs = generatingIds,
                 listState = conversationListState,
                 selectionMode = selectionMode,
                 selectedIds = activeSelectedIds,
@@ -364,8 +380,11 @@ fun ChatDrawerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                onClick = {
-                    navigateToChatPage(navController, it.id)
+                onClick = { target ->
+                    onCloseDrawer()
+                    if (target.id != currentConversationId) {
+                        navigateToChatPage(navController, target.id)
+                    }
                 },
             )
 
@@ -467,7 +486,7 @@ fun ChatDrawerContent(
                                     val targetPinned = !allPinned
                                     selectionMode = false
                                     selectedIds = emptySet()
-                                    vm.setConversationsPinned(targets, targetPinned)
+                                    drawerVm.setConversationsPinned(targets, targetPinned)
                                 },
                             )
                             SelectionActionButton(
@@ -479,7 +498,7 @@ fun ChatDrawerContent(
                                     val targetIds = selectedConversations.map { it.id }
                                     selectionMode = false
                                     selectedIds = emptySet()
-                                    vm.generateTitles(targetIds, force = true)
+                                    drawerVm.generateTitles(targetIds, force = true)
                                 },
                             )
                         }
@@ -531,7 +550,7 @@ fun ChatDrawerContent(
                 AssistantPicker(
                 settings = settings,
                 onSelectAssistant = { assistant ->
-                    val updateJob = vm.updateSettings { it.copy(assistantId = assistant.id) }
+                    val updateJob = drawerVm.updateSettings { it.copy(assistantId = assistant.id) }
                     scope.launch {
                         updateJob.join()
                         val id = if (context.readBooleanPreference("create_new_conversation_on_start", true)) {
@@ -542,6 +561,7 @@ fun ChatDrawerContent(
                                 .firstOrNull()
                                 ?.id ?: Uuid.random()
                         }
+                        onCloseDrawer()
                         navigateToChatPage(navigator = navController, chatId = id)
                     }
                 },
@@ -654,9 +674,13 @@ fun ChatDrawerContent(
                         selectionMode = false
                         selectedIds = emptySet()
                         scope.launch {
-                            vm.deleteConversations(toDelete).join()
+                            val affectedCurrent = currentConversationId in toDelete ||
+                                toDelete.any { parentId ->
+                                    subAgentsByParent[parentId]?.any { it.id == currentConversationId } == true
+                                }
+                            drawerVm.deleteConversations(toDelete).join()
                             conversations.refresh()
-                            if (current.id in toDelete) {
+                            if (affectedCurrent) {
                                 navigateToChatPage(navController)
                             }
                         }
@@ -940,7 +964,11 @@ fun ChatDrawerContent(
                                     selectionMode = false
                                     selectedIds = emptySet()
                                     scope.launch {
-                                        vm.moveConversationsToAssistant(targets, assistant.id).join()
+                                        drawerVm.moveConversationsToAssistant(
+                                            targets,
+                                            currentConversationId,
+                                            assistant.id,
+                                        ).join()
                                         bottomSheetState.hide()
                                         showMoveToAssistantSheet = false
                                         conversationsToMove = emptyList()

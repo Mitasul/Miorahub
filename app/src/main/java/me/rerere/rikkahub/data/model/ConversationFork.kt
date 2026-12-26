@@ -42,7 +42,9 @@ internal fun Conversation.fork(
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
-        config = config,
+        config = config?.copy(
+            parentConversationId = null,
+        ),
         workspaceCwd = workspaceCwd,
         folderId = folderId,
     )

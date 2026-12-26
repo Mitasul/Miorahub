@@ -10,9 +10,11 @@ import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -32,6 +34,7 @@ import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
 import me.rerere.rikkahub.utils.JsonInstant
@@ -326,9 +329,9 @@ class ConversationRepository(
             }
         }
 
-    suspend fun getConversationById(uuid: Uuid): Conversation? {
+    suspend fun getConversationById(uuid: Uuid): Conversation? = withContext(Dispatchers.IO) {
         val entity = conversationDAO.getConversationById(uuid.toString())
-        return if (entity != null) {
+        if (entity != null) {
             val nodes = loadMessageNodes(entity.id)
             conversationEntityToConversation(entity, nodes)
         } else {
@@ -372,7 +375,49 @@ class ConversationRepository(
         withIndexRecovery(Unit) { messageFtsManager.indexConversation(conversation) }
     }
 
+    /** 当前助手下所有子 Agent 产生的子会话，按父会话 ID 归组（按创建时间升序） */
+    fun getSubAgentsByParentOfAssistantFlow(assistantId: Uuid): Flow<Map<Uuid, List<Conversation>>> =
+        conversationDAO.getSubAgentConversationsOfAssistantFlow(assistantId.toString())
+            .map { entities ->
+                val grouped = LinkedHashMap<Uuid, MutableList<Conversation>>()
+                entities.forEach { entity ->
+                    val parsedConfig = entity.config.takeIf { it.isNotEmpty() }?.let {
+                        runCatching { JsonInstant.decodeFromString<ConversationConfig>(it) }.getOrNull()
+                    }
+                    val parentId = parsedConfig?.parentConversationId ?: return@forEach
+                    val item = runCatching {
+                        Conversation(
+                            id = Uuid.parse(entity.id),
+                            assistantId = Uuid.parse(entity.assistantId),
+                            title = entity.title,
+                            isPinned = entity.isPinned,
+                            createAt = Instant.ofEpochMilli(entity.createAt),
+                            updateAt = Instant.ofEpochMilli(entity.updateAt),
+                            messageNodes = emptyList(),
+                            folderId = entity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
+                            config = parsedConfig,
+                            preview = entity.preview,
+                        )
+                    }.getOrNull() ?: return@forEach
+                    grouped.getOrPut(parentId) { mutableListOf() }.add(item)
+                }
+                grouped
+            }
+            .flowOn(Dispatchers.Default)
+
+    suspend fun getSubAgentConversationIdsOfParent(parentId: Uuid): List<Uuid> = withContext(Dispatchers.IO) {
+        conversationDAO.getSubAgentConversationIdsOfParent(parentId.toString())
+            .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+    }
+
     suspend fun deleteConversation(conversation: Conversation) {
+        // 先级联清理挂载在该会话下的所有子 Agent 子对话，避免残留孤儿记录
+        val childIds = getSubAgentConversationIdsOfParent(conversation.id)
+        childIds.forEach { childId ->
+            if (childId != conversation.id) {
+                getConversationById(childId)?.let { child -> deleteConversation(child) }
+            }
+        }
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
         val fullConversation = if (conversation.messageNodes.isEmpty()) {
             getConversationById(conversation.id) ?: conversation
@@ -658,6 +703,18 @@ data class LightConversationEntity(
     val updateAt: Long,
     val folderId: String = "",
     val preview: String = "",
+)
+
+data class SubAgentConversationEntity(
+    val id: String,
+    val assistantId: String,
+    val title: String,
+    val isPinned: Boolean,
+    val createAt: Long,
+    val updateAt: Long,
+    val folderId: String = "",
+    val preview: String = "",
+    val config: String = "",
 )
 
 data class ConversationPageResult(

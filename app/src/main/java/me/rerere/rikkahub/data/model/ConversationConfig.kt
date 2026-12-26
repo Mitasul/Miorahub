@@ -31,6 +31,9 @@ data class ConversationConfig(
     val lastDocument: WorkDocument? = null,
     val toolOrigin: ToolOrigin? = null,
     val excludeFromMemory: Boolean = false,
+    val subAgents: SubAgentConfig = SubAgentConfig(),
+    // 子 Agent 产生的子会话指向其父会话 ID；顶层会话为 null
+    val parentConversationId: Uuid? = null,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
@@ -42,6 +45,7 @@ private fun Assistant.toConversationConfig() = ConversationConfig(
     mcpServers = mcpServers,
     workspaceId = workspaceId,
     enabledSkills = enabledSkills,
+    subAgents = defaultSubAgents,
 )
 
 private fun Assistant.withConversationConfig(config: ConversationConfig) = copy(
@@ -76,6 +80,8 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
                 lastDocument = config.lastDocument,
                 toolOrigin = config.toolOrigin,
                 excludeFromMemory = config.excludeFromMemory,
+                subAgents = config.subAgents,
+                parentConversationId = config.parentConversationId,
                 builtInSearch = if (updated.chatModelId == config.chatModelId) {
                     config.builtInSearch
                 } else {
@@ -165,7 +171,12 @@ fun Conversation.withWorkMode(settings: Settings, workspaceId: Uuid?): Conversat
     val config = checkNotNull(bound.config)
     val selected = workspaceId ?: config.workspaceId
     return bound.copy(
-        config = config.copy(workMode = workspaceId != null, workspaceId = selected),
+        config = config.copy(
+            workMode = workspaceId != null,
+            workspaceId = selected,
+            subAgents = config.subAgents,
+            parentConversationId = config.parentConversationId,
+        ),
         workspaceCwd = when {
             selected == config.workspaceId -> bound.workspaceCwd
             selected == config.toolOrigin?.target?.workspaceId && bound.isAwaitingToolApproval -> config.toolOrigin?.target?.cwd

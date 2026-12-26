@@ -1,17 +1,18 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
+import androidx.core.net.toUri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -19,17 +20,22 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
-import me.rerere.rikkahub.data.datastore.ConversationSortOrder
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.utils.UiState
+import me.rerere.rikkahub.utils.UpdateChecker
+import me.rerere.rikkahub.utils.UpdateInfo
 import kotlin.uuid.Uuid
 
 class ChatDrawerVM(
@@ -39,6 +45,8 @@ class ChatDrawerVM(
     private val folderRepo: FolderRepository,
     private val chatService: ChatService,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
+    private val filesManager: FilesManager,
+    updateChecker: UpdateChecker,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -83,6 +91,18 @@ class ChatDrawerVM(
                 }
             }
             .cachedIn(viewModelScope)
+
+    // 当前助手下的所有子 Agent 子对话（按父会话 ID 分组）
+    val subAgentsByParent: StateFlow<Map<Uuid, List<Conversation>>> = assistantIdFlow
+        .flatMapLatest { conversationRepo.getSubAgentsByParentOfAssistantFlow(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val generatingIds: StateFlow<Set<Uuid>> = chatService.getConversationJobs()
+        .map { it.keys }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val updateState: StateFlow<UiState<UpdateInfo>> = updateChecker.visibleUpdateState(settingsStore.settingsFlow)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
 
     val scrollIndex: Int get() = savedStateHandle["scrollIndex"] ?: 0
     val scrollOffset: Int get() = savedStateHandle["scrollOffset"] ?: 0
@@ -150,6 +170,56 @@ class ChatDrawerVM(
         viewModelScope.launch {
             conversationIds.forEach {
                 chatService.moveConversationToFolder(it, folderId)
+            }
+        }
+
+    fun updateSettings(fn: (Settings) -> Settings): Job =
+        viewModelScope.launch {
+            var oldSettings: Settings? = null
+            var newSettings: Settings? = null
+            settingsStore.update { old ->
+                fn(old).also { new ->
+                    oldSettings = old
+                    newSettings = new
+                }
+            }
+            val oldAvatar = oldSettings?.displaySetting?.userAvatar
+            val newAvatar = newSettings?.displaySetting?.userAvatar
+            if (oldAvatar is Avatar.Image && oldAvatar != newAvatar) {
+                filesManager.deleteChatFiles(listOf(oldAvatar.url.toUri()))
+            }
+        }
+
+    fun deleteConversations(conversationIds: Collection<Uuid>): Job =
+        viewModelScope.launch {
+            conversationIds.forEach { chatService.deleteConversation(it) }
+        }
+
+    fun setConversationsPinned(conversations: Collection<Conversation>, pinned: Boolean): Job =
+        viewModelScope.launch {
+            conversations.filter { it.isPinned != pinned }.forEach {
+                chatService.toggleConversationPinned(it.id)
+            }
+        }
+
+    fun generateTitles(conversationIds: Collection<Uuid>, force: Boolean = true): Job =
+        viewModelScope.launch {
+            conversationIds.forEach {
+                chatService.generateTitle(it, force)
+            }
+        }
+
+    fun moveConversationsToAssistant(
+        conversations: Collection<Conversation>,
+        currentConversationId: Uuid,
+        targetAssistantId: Uuid,
+    ): Job =
+        viewModelScope.launch {
+            conversations.forEach { conversation ->
+                chatService.moveConversationToAssistant(conversation.id, targetAssistantId)
+            }
+            if (conversations.any { it.id == currentConversationId }) {
+                settingsStore.selectAssistant(targetAssistantId)
             }
         }
 }

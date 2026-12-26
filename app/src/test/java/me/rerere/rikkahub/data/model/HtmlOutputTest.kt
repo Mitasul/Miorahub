@@ -32,6 +32,7 @@ class HtmlOutputTest {
     fun onlyRegularProjectHtmlGetsAResultCard() {
         assertEquals("one/page.HTM", relativeHtmlPath("/workspace", "/workspace/one/page.HTM"))
         assertNull(relativeHtmlPath("/workspace", "/workspace/.ssh/page.html"))
+        assertEquals(".ssh/page.html", relativeHtmlFilePath("/workspace", "/workspace/.ssh/page.html"))
         assertNull(relativeHtmlPath("/workspace", "/workspace/../page.html"))
         assertNull(relativeHtmlPath("/workspace", "/workspace/page.txt"))
         assertNull(relativeHtmlPath("/workspace", "/upload/page.html"))

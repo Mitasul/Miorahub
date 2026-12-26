@@ -42,6 +42,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SubAgentConfig
 import me.rerere.rikkahub.data.model.WorkDocument
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
@@ -84,7 +85,8 @@ class ChatVM(
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
-    var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
+    var isConversationReady by mutableStateOf(chatService.isSessionInitialized(_conversationId))
+        private set
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
     val inputState = ChatInputState()
@@ -110,6 +112,7 @@ class ChatVM(
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val autoCompressing = chatService.getAutoCompressionFlow(_conversationId)
+    val subAgentMonitor = chatService.getSubAgentMonitor(_conversationId)
 
     fun stopAutoCompression() = chatService.stopAutoCompression(_conversationId)
 
@@ -124,6 +127,7 @@ class ChatVM(
     @OptIn(FlowPreview::class)
     private fun launchDraftSync() = viewModelScope.launch {
         chatService.initializeConversation(_conversationId, assistantId?.let { Uuid.parse(it) })
+        isConversationReady = true
         draftRestored.complete(restoreDraft())
         launch {
             chatService.conversationDeletedFlow.collect { id ->
@@ -515,6 +519,8 @@ class ChatVM(
     }
 
     suspend fun setWorkMode(workspaceId: Uuid?) = chatService.setWorkMode(_conversationId, workspaceId)
+
+    suspend fun setSubAgents(config: SubAgentConfig) = chatService.setSubAgents(_conversationId, config)
 
     suspend fun setMemoryExclusion(excluded: Boolean) = chatService.setMemoryExclusion(_conversationId, excluded)
 

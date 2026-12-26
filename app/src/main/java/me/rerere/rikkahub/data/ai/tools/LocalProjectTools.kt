@@ -27,6 +27,7 @@ internal fun localProjectTools(
     workspace: WorkspaceEntity,
     repository: WorkspaceRepository,
     cwd: String?,
+    includeHidden: Boolean = true,
 ): List<Tool> {
     val id = workspace.id
     val directory = relativeProjectFolder(workspace.workspaceDir(), cwd) ?: return emptyList()
@@ -52,7 +53,7 @@ internal fun localProjectTools(
                     "/workspace" -> ""
                     else -> ProjectPaths.relative(input, directory)
                 }
-                val files = repository.projectFiles(id, folder)
+                val files = repository.projectFiles(id, folder).filter { includeHidden || !it.name.startsWith('.') }
                 val result = buildJsonArray {
                     files.forEach { add(buildJsonObject {
                         put("path", "/workspace/${it.path}")
@@ -103,7 +104,7 @@ internal fun localProjectTools(
                 val useRegex = args.flag("use_regex", default = false)
                 val caseSensitive = args.flag("case_sensitive", default = false)
                 val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 50
-                val matches = repository.searchProjectFiles(id, folder, query, useRegex, caseSensitive, limit)
+                val matches = repository.searchProjectFiles(id, folder, query, useRegex, caseSensitive, limit, includeHidden)
                 val result = buildJsonArray {
                     matches.forEach { hit ->
                         add(buildJsonObject {
@@ -310,7 +311,7 @@ private fun kotlinx.serialization.json.JsonObject.flag(key: String, default: Boo
         ?: default
 
 private fun String.isHtmlFile(): Boolean =
-    substringAfterLast('.', "").lowercase() in setOf("html", "htm")
+    substringAfterLast('.', "").lowercase() in setOf("html", "htm") && ProjectPaths.visible(this)
 
 internal fun UIMessage.projectDocument(target: WorkTarget): WorkDocument? {
     for (tool in getTools().asReversed()) {

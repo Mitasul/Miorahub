@@ -1,14 +1,19 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.AiBrain01
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Pin
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,13 +33,19 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -123,8 +134,9 @@ fun PagingData<Conversation>.withConversationHeaders(
 
 @Composable
 fun ColumnScope.ConversationList(
-    current: Conversation,
+    currentConversationId: Uuid,
     conversations: LazyPagingItems<ConversationListItem>,
+    subAgentsByParent: Map<Uuid, List<Conversation>> = emptyMap(),
     conversationJobs: Collection<Uuid>,
     listState: LazyListState,
     modifier: Modifier = Modifier,
@@ -135,14 +147,17 @@ fun ColumnScope.ConversationList(
     header: (@Composable () -> Unit)? = null,
     onClick: (Conversation) -> Unit = {},
 ) {
-    var hasScrolledToCurrent by remember(current.id) { mutableStateOf(false) }
+    var hasScrolledToCurrent by remember(currentConversationId) { mutableStateOf(false) }
+    val expandedOverrides = remember { mutableStateMapOf<Uuid, Boolean>() }
     // 列表顶部若放了 header，会话项在 LazyColumn 中的位置要往后挪一位
     val headerCount = if (header != null) 1 else 0
 
-    LaunchedEffect(current.id, conversations.itemCount, hasScrolledToCurrent) {
+    LaunchedEffect(currentConversationId, conversations.itemCount, hasScrolledToCurrent) {
         if (hasScrolledToCurrent) return@LaunchedEffect
-        val itemIndex = conversations.itemSnapshotList.items.indexOfFirst {
-            (it as? ConversationListItem.Item)?.conversation?.id == current.id
+        val itemIndex = conversations.itemSnapshotList.items.indexOfFirst { entry ->
+            val conv = (entry as? ConversationListItem.Item)?.conversation ?: return@indexOfFirst false
+            conv.id == currentConversationId ||
+                subAgentsByParent[conv.id]?.any { it.id == currentConversationId } == true
         }
         if (itemIndex >= 0) {
             val currentIndex = itemIndex + headerCount
@@ -193,7 +208,15 @@ fun ColumnScope.ConversationList(
                     is ConversationListItem.PinnedHeader -> "pinned_header"
                     is ConversationListItem.Item -> item.conversation.id.toString()
                 }
-            }
+            },
+            contentType = { index ->
+                when (conversations.peek(index)) {
+                    is ConversationListItem.DateHeader -> "date_header"
+                    is ConversationListItem.PinnedHeader -> "pinned_header"
+                    is ConversationListItem.Item -> "conversation_item"
+                    null -> "placeholder"
+                }
+            },
         ) { index ->
             when (val item = conversations[index]) {
                 is ConversationListItem.DateHeader -> {
@@ -210,17 +233,73 @@ fun ColumnScope.ConversationList(
                 }
 
                 is ConversationListItem.Item -> {
-                    ConversationItem(
-                        conversation = item.conversation,
-                        selected = item.conversation.id == current.id,
-                        selectionMode = selectionMode,
-                        checked = item.conversation.id in selectedIds,
-                        onToggleSelect = onToggleSelect,
-                        onEnterSelectionMode = onEnterSelectionMode,
-                        loading = item.conversation.id in conversationJobs,
-                        onClick = onClick,
-                        modifier = Modifier.animateItem()
-                    )
+                    val parent = item.conversation
+                    val children = subAgentsByParent[parent.id].orEmpty()
+                    val anyChildGenerating = children.any { it.id in conversationJobs }
+                    val anyChildSelected = children.any { it.id == currentConversationId }
+                    // 有新的子 Agent 正在运行时自动展开，让用户第一时间看到新产生的小对话
+                    LaunchedEffect(parent.id, children.size, anyChildGenerating) {
+                        if (anyChildGenerating) {
+                            expandedOverrides[parent.id] = true
+                        }
+                    }
+                    val defaultExpanded = parent.id == currentConversationId || anyChildSelected || anyChildGenerating
+                    val expanded = expandedOverrides[parent.id] ?: defaultExpanded
+
+                    Column(modifier = Modifier.animateItem()) {
+                        ConversationItem(
+                            conversation = parent,
+                            selected = parent.id == currentConversationId,
+                            selectionMode = selectionMode,
+                            checked = parent.id in selectedIds,
+                            onToggleSelect = onToggleSelect,
+                            onEnterSelectionMode = onEnterSelectionMode,
+                            loading = parent.id in conversationJobs,
+                            subAgentCount = children.size,
+                            subAgentsExpanded = expanded,
+                            subAgentsGenerating = anyChildGenerating,
+                            onToggleSubAgents = if (children.isNotEmpty()) {
+                                { expandedOverrides[parent.id] = !expanded }
+                            } else {
+                                null
+                            },
+                            onClick = onClick,
+                        )
+                        if (children.isNotEmpty()) {
+                            AnimatedVisibility(visible = expanded) {
+                                val guideColor = MaterialTheme.colorScheme.outlineVariant
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 18.dp, top = 3.dp, bottom = 2.dp)
+                                        .drawBehind {
+                                            val strokeWidth = 1.5.dp.toPx()
+                                            drawRoundRect(
+                                                color = guideColor,
+                                                topLeft = Offset(2.dp.toPx(), 4.dp.toPx()),
+                                                size = Size(strokeWidth, (size.height - 8.dp.toPx()).coerceAtLeast(0f)),
+                                                cornerRadius = CornerRadius(strokeWidth, strokeWidth),
+                                            )
+                                        }
+                                        .padding(start = 10.dp),
+                                ) {
+                                    children.forEach { child ->
+                                        SubAgentConversationItem(
+                                            conversation = child,
+                                            selected = child.id == currentConversationId,
+                                            selectionMode = selectionMode,
+                                            checked = child.id in selectedIds,
+                                            loading = child.id in conversationJobs,
+                                            onToggleSelect = onToggleSelect,
+                                            onEnterSelectionMode = onEnterSelectionMode,
+                                            onClick = onClick,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 null -> {
@@ -288,6 +367,10 @@ private fun ConversationItem(
     onToggleSelect: (Conversation) -> Unit = {},
     onEnterSelectionMode: (Conversation) -> Unit = {},
     loading: Boolean,
+    subAgentCount: Int = 0,
+    subAgentsExpanded: Boolean = false,
+    subAgentsGenerating: Boolean = false,
+    onToggleSubAgents: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: (Conversation) -> Unit
 ) {
@@ -337,6 +420,51 @@ private fun ConversationItem(
                 modifier = Modifier.weight(1f),
             )
 
+            // 子 Agent 子对话折叠/展开胶囊按钮
+            if (subAgentCount > 0 && onToggleSubAgents != null) {
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (subAgentsExpanded) 90f else 0f,
+                    label = "SubAgentsChevron",
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f))
+                        .clickable(onClick = onToggleSubAgents)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.AiBrain01,
+                        contentDescription = stringResource(R.string.chat_page_subagents),
+                        modifier = Modifier.size(11.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = subAgentCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!subAgentsExpanded && subAgentsGenerating) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.extendColors.green6)
+                                .size(4.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = HugeIcons.ArrowRight01,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(11.dp)
+                            .graphicsLayer { rotationZ = chevronRotation },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             // 置顶图标
             AnimatedVisibility(conversation.isPinned) {
                 Icon(
@@ -363,6 +491,99 @@ private fun ConversationItem(
                     checked = checked,
                     onCheckedChange = null,
                     modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubAgentConversationItem(
+    conversation: Conversation,
+    selected: Boolean,
+    selectionMode: Boolean,
+    checked: Boolean,
+    loading: Boolean,
+    onToggleSelect: (Conversation) -> Unit,
+    onEnterSelectionMode: (Conversation) -> Unit,
+    onClick: (Conversation) -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focusManager = LocalFocusManager.current
+    val backgroundColor = when {
+        selectionMode && checked -> MaterialTheme.colorScheme.secondaryContainer
+        !selectionMode && selected -> MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
+        else -> Color.Transparent
+    }
+    val textColor = if (selected) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50f))
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = {
+                    if (selectionMode) {
+                        onToggleSelect(conversation)
+                    } else {
+                        onClick(conversation)
+                    }
+                },
+                onLongClick = {
+                    focusManager.clearFocus(force = true)
+                    if (selectionMode) {
+                        onToggleSelect(conversation)
+                    } else {
+                        onEnterSelectionMode(conversation)
+                    }
+                },
+            )
+            .background(backgroundColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.AiBrain01,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = if (selected) MaterialTheme.colorScheme.primary else textColor,
+            )
+            Text(
+                text = conversation.title.ifBlank { stringResource(R.string.chat_page_subagents) },
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AnimatedVisibility(loading) {
+                val generatingLabel = stringResource(R.string.conversation_list_generating)
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.extendColors.green6)
+                        .size(4.dp)
+                        .semantics {
+                            contentDescription = generatingLabel
+                        }
+                )
+            }
+            if (selectionMode) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = null,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

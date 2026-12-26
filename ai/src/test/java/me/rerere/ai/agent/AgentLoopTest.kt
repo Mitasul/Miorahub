@@ -3,6 +3,8 @@ package me.rerere.ai.agent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -492,6 +494,103 @@ class AgentLoopTest {
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
         assertNotNull(message.generationTimeMs)
+    }
+
+    private val concurrentHooks = object : AgentHooks by hooks {
+        override fun executionOf(toolName: String): ToolExecution = when (toolName) {
+            "worker" -> ToolExecution.Background
+            "read" -> ToolExecution.ReadOnly
+            else -> ToolExecution.Ordered
+        }
+    }
+
+    @Test
+    fun `independent tasks overlap reads and join before writes or compression`() = runTest {
+        val order = mutableListOf<String>()
+        provider.stream {
+            toolCall("a", "worker")
+            toolCall("b", "worker")
+            toolCall("c", "read")
+            toolCall("d", "write")
+            finish()
+        }
+        val tools = listOf(
+            tool("worker") {
+                val id = checkNotNull(currentCoroutineContext()[ToolCallId]).id
+                order += "start-$id"
+                delay(if (id == "a") 50L else 20L)
+                order += id
+                listOf(UIMessagePart.Text(id))
+            },
+            tool("read") { order += "read"; ok() },
+            tool("write") { order += "write"; ok() },
+        )
+        val pause = object : AgentHooks by concurrentHooks {
+            override suspend fun shouldPause(message: UIMessage): Boolean {
+                assertTrue(message.getTools().all { it.isExecuted })
+                return true
+            }
+        }
+        val end = runToEnd(request(tools = tools), pause).finished()
+        assertEquals(AgentFinishReason.Paused, end.reason)
+        assertEquals(listOf("start-a", "start-b", "read", "b", "a", "write"), order)
+        assertEquals("a", end.message.tool("a").outputText())
+        assertEquals("b", end.message.tool("b").outputText())
+    }
+
+    @Test
+    fun `background tool finishes before step limit and cannot skip batch approval`() = runTest {
+        var called = false
+        provider.stream {
+            toolCall("a", "worker")
+            toolCall("b", "write")
+            finish()
+        }
+        val tools = listOf(tool("worker") { delay(20); called = true; ok() }, tool("write", needsApproval = true))
+        val end = runToEnd(request(tools = tools), concurrentHooks).finished()
+        assertTrue(end.reason is AgentFinishReason.AwaitingApproval)
+        assertFalse(called)
+        provider.stream { toolCall("c", "worker"); finish() }
+        val capped = runToEnd(request(tools = tools, maxSteps = 1), concurrentHooks).finished()
+        assertEquals(AgentFinishReason.StepLimitReached, capped.reason)
+        assertTrue(called)
+        assertTrue(capped.message.tool("c").isExecuted)
+    }
+
+    @Test
+    fun `empty completion retries the model but never replays executed tools`() = runTest {
+        var executions = 0
+        provider.result(assistant(UIMessagePart.Tool("a", "write", "{}")))
+        provider.result(UIMessage.assistant("  "))
+        provider.result(UIMessage.assistant("done"))
+        val result = runToEnd(request(
+            stream = false,
+            tools = listOf(tool("write") { executions++; ok() }),
+            retry = RetryPolicy.NETWORK,
+        ))
+        assertEquals(listOf("done"), result.finished().message.texts())
+        assertEquals(1, executions)
+        assertEquals(1, result.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(3, provider.requests.size)
+    }
+
+    @Test
+    fun `an empty stream cannot complete silently or trigger repeated empty retries`() = runTest {
+        provider.stream { finish() }
+        provider.stream { usage(10, 0) }
+        val error = runCatching { runToEnd(request(retry = RetryPolicy.NETWORK)) }.exceptionOrNull()
+        assertTrue(error is EmptyModelResponseException)
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test
+    fun `filtered output and disabled retries never repeat a request`() = runTest {
+        provider.stream { emit(StreamChunk.Finish("content_filter")) }
+        provider.stream { finish() }
+        listOf(RetryPolicy.NETWORK, RetryPolicy.NONE).forEach { retry ->
+            assertTrue(runCatching { runToEnd(request(retry = retry)) }.exceptionOrNull() is EmptyModelResponseException)
+        }
+        assertEquals(2, provider.requests.size)
     }
 
     @Test

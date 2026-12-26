@@ -8,6 +8,11 @@ import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
+class EmptyModelResponseException(val finishReason: String?) : IOException("Model returned no output") {
+    internal val retryable: Boolean
+        get() = finishReason?.lowercase() in setOf(null, "", "stop", "end_turn", "complete", "completed", "success", "unknown")
+}
+
 /**
  * 请求模型失败时的重试策略：最多重试 [maxRetries] 次，等待时间从 [initialDelay] 开始每次翻倍。
  *
@@ -50,6 +55,8 @@ suspend fun <T> withRetry(
             // 用户主动停止生成时，底层连接也可能以 IOException("canceled") 收尾；
             // 先检查协程状态，确保取消不会被当作网络波动重新拉起。
             currentCoroutineContext().ensureActive()
+            // 只重试当前模型请求，不能重放已执行的工具，也不重试内容拦截或输出限额。
+            if (error is EmptyModelResponseException && (retries > 0 || !error.retryable)) throw error
             if (error is CancellationException || retries >= policy.maxRetries || !policy.retryOn(error)) {
                 throw error
             }

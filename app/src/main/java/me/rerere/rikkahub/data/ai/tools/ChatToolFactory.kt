@@ -8,6 +8,7 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.SUB_AGENT_TOOL
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
@@ -30,7 +31,7 @@ private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
 
 // 搜索结果的体积由用户设置的结果数决定，且结果列表 UI 与引用跳转都依赖完整的 JSON 结构，不参与截断
-private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web")
+private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web", SUB_AGENT_TOOL)
 
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
@@ -59,6 +60,7 @@ class ChatToolFactory(
         memoryInput: String?,
         workspaceCwd: String?,
         workspace: WorkspaceEntity?,
+        subAgentTool: Tool? = null,
     ): List<Tool> {
         val workspaceTools = if (workspace == null) {
             emptyList()
@@ -87,6 +89,7 @@ class ChatToolFactory(
             }
             addAll(localTools.getTools(assistant.localTools))
             addAll(workspaceTools)
+            if (workspace != null && subAgentTool != null) add(subAgentTool)
             if (assistant.enabledSkills.isNotEmpty()) {
                 addAll(
                     createSkillTools(

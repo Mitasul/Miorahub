@@ -1,6 +1,10 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -9,11 +13,13 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -24,6 +30,10 @@ import kotlin.time.TimeSource
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
+
+private fun requireModelOutput(parts: List<UIMessagePart>, finishReason: String?) {
+    if (parts.isEmptyUIMessage()) throw EmptyModelResponseException(finishReason)
+}
 
 internal class AgentLoop(
     private val request: AgentRequest,
@@ -134,8 +144,10 @@ internal class AgentLoop(
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                 val handler = StreamChunkHandler(params.model)
                 var attempt = stepStart
+                var finishReason: String? = null
                 var firstChunk: TimeMark? = null
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                    if (chunk is StreamChunk.Finish) finishReason = chunk.finishReason
                     try {
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         attempt = handler.handle(listOf(attempt), chunk).single()
@@ -147,6 +159,7 @@ internal class AgentLoop(
                         throw StreamChunkHandlingException(e)
                     }
                 }
+                requireModelOutput(attempt.parts.drop(stepStart.parts.size), finishReason)
                 attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
             }
         } catch (e: StreamChunkHandlingException) {
@@ -163,7 +176,9 @@ internal class AgentLoop(
         var requestMark = TimeSource.Monotonic.markNow()
         val result = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
             requestMark = TimeSource.Monotonic.markNow()
-            request.provider.generateText(request.providerSetting, messages, params)
+            request.provider.generateText(request.providerSetting, messages, params).also {
+                requireModelOutput(it.message.parts, it.finishReason)
+            }
         }
         val requestTime = requestMark.elapsedNow()
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。
@@ -178,18 +193,35 @@ internal class AgentLoop(
         return generated
     }
 
-    // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢
-    private suspend fun executeTools() {
+    private suspend fun executeTools() = coroutineScope {
         val tools = checkNotNull(message).getTools().filter { !it.isExecuted }
+        val pending = mutableListOf<Pair<String, Deferred<List<UIMessagePart>>>>()
+        suspend fun collectResults() {
+            for ((id, task) in pending) {
+                val output = task.await()
+                updateTool(id) { it.copy(output = output, finishedAt = Clock.System.now()) }
+            }
+            pending.clear()
+        }
         for (tool in tools) {
+            val execution = hooks.executionOf(tool.toolName)
+            if (execution == ToolExecution.Ordered) collectResults()
             // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
             val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
             if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+            if (runs && execution == ToolExecution.Background) {
+                pending += tool.toolCallId to async(ToolCallId(tool.toolCallId), start = CoroutineStart.UNDISPATCHED) {
+                    execute(tool)
+                }
+                continue
+            }
             val output = execute(tool)
             updateTool(tool.toolCallId) {
                 it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
             }
         }
+        // 仍在同一轮内收齐，先于压缩、步数上限和下一次模型请求。只由收集协程更新消息。
+        collectResults()
     }
 
     private suspend fun updateTool(toolCallId: String, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {

@@ -103,3 +103,21 @@ private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool = too
     // 执行到一半被停止的工具，耗时算到取消为止
     finishedAt = tool.finishedAt ?: tool.startedAt?.let { Clock.System.now() },
 )
+
+/** 进程退出前只存下了进行中的工具。保留已完成的部分，不重放任何操作。 */
+internal fun Conversation.recoverInterruptedTools(): Conversation {
+    var recovered = this
+    for (node in messageNodes) {
+        val message = node.messages.getOrNull(node.selectIndex) ?: continue
+        if (message.parts.none { it is UIMessagePart.Tool && it.startedAt != null && !it.isExecuted }) continue
+        if (message.getTools().any { it.isPending }) continue
+        val finished = message.finishPendingTools { tool ->
+            tool.copy(
+                output = listOf(UIMessagePart.Text("""{"status":"interrupted","error":"App stopped. Check results before retrying."}""")),
+                finishedAt = tool.startedAt?.let { Clock.System.now() },
+            )
+        }
+        recovered = recovered.upsertMessage(node.id, finished)
+    }
+    return recovered
+}
