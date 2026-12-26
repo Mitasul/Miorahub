@@ -62,53 +62,17 @@ internal fun PromptSettingsPage(settings: Settings, vm: SettingVM, contentPaddin
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            val containerColor = MaterialTheme.colorScheme.primaryContainer
-            val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            // 只有翻译能单独设思考强度，所以自成一组
-            CardGroup {
-                promptItem(
-                    slot = PromptSlot.TRANSLATION,
-                    settings = settings,
-                    iconContainerColor = containerColor,
-                    iconContentColor = contentColor,
-                    onClick = { editing = it },
-                )
-                item(
-                    headlineContent = { Text(stringResource(R.string.assistant_page_thinking_budget)) },
-                    trailingContent = {
-                        ReasoningButton(
-                            reasoningLevel = ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget),
-                            onUpdateReasoningLevel = {
-                                vm.updateSettings { latest -> latest.copy(translateThinkingBudget = it.budgetTokens) }
-                            },
-                        )
-                    },
-                )
-            }
-        }
-        item {
             val containerColor = MaterialTheme.colorScheme.secondaryContainer
             val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             CardGroup {
                 PromptSlot.entries.fastForEach { slot ->
-                    if (slot != PromptSlot.TRANSLATION) {
-                        promptItem(
-                            slot = slot,
-                            settings = settings,
-                            iconContainerColor = containerColor,
-                            iconContentColor = contentColor,
-                            onClick = { editing = it },
-                            onToggleEnabled = when (slot) {
-                                PromptSlot.TITLE -> { enabled ->
-                                    vm.updateSettings { latest -> latest.copy(enableAutoTitle = enabled) }
-                                }
-                                PromptSlot.SUGGESTION -> { enabled ->
-                                    vm.updateSettings { latest -> latest.copy(enableSuggestion = enabled) }
-                                }
-                                else -> null
-                            },
-                        )
-                    }
+                    promptItem(
+                        slot = slot,
+                        settings = settings,
+                        iconContainerColor = containerColor,
+                        iconContentColor = contentColor,
+                        onClick = { editing = it },
+                    )
                 }
             }
         }
@@ -119,20 +83,8 @@ internal fun PromptSettingsPage(settings: Settings, vm: SettingVM, contentPaddin
             title = stringResource(slot.title),
             description = stringResource(slot.variables),
             value = slot.get(settings),
-            enabled = when (slot) {
-                PromptSlot.TITLE -> settings.enableAutoTitle
-                PromptSlot.SUGGESTION -> settings.enableSuggestion
-                else -> null
-            },
-            onEnabledChange = when (slot) {
-                PromptSlot.TITLE -> { enabled ->
-                    vm.updateSettings { latest -> latest.copy(enableAutoTitle = enabled) }
-                }
-                PromptSlot.SUGGESTION -> { enabled ->
-                    vm.updateSettings { latest -> latest.copy(enableSuggestion = enabled) }
-                }
-                else -> null
-            },
+            enabled = null,
+            onEnabledChange = null,
             onValueChange = { value -> vm.updateSettings { latest -> slot.set(latest, value) } },
             onReset = { vm.updateSettings { latest -> slot.set(latest, slot.default) } },
             onDismiss = { editing = null },

@@ -340,13 +340,14 @@ private fun ChatListNormal(
             }
         }
 
+        val bottomExtraPadding = if (conversation.chatSuggestions.isNotEmpty()) 80.dp else 44.dp
         ChatFontProvider(displaySetting = settings.displaySetting) {
             LazyColumn(
                 state = state,
-                // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面
+                // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面；有聊天建议浮层时额外垫高底部，避免遮住最后几行文字
                 contentPadding = PaddingValues(16.dp) + PaddingValues(
                     top = innerPadding.calculateTopPadding(),
-                    bottom = 32.dp + innerPadding.calculateBottomPadding(),
+                    bottom = bottomExtraPadding + innerPadding.calculateBottomPadding(),
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -441,12 +442,12 @@ private fun ChatListNormal(
                 }
             }
 
-            // 为了能正确滚动到这
+            // 为了能正确滚动到这，并留足底部余量避免最后一行紧贴输入框遮罩
             item(ScrollBottomKey) {
                 Spacer(
                     Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(12.dp)
                 )
             }
             }

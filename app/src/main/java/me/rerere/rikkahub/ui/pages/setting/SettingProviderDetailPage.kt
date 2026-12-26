@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,9 +77,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +113,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Connect
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.DragDropHorizontal
 import me.rerere.hugeicons.stroke.FloppyDisk
 import me.rerere.hugeicons.stroke.Package01
 import me.rerere.hugeicons.stroke.Refresh01
@@ -140,6 +145,8 @@ import me.rerere.rikkahub.ui.components.ui.SiliconFlowPowerByIcon
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
 import me.rerere.rikkahub.ui.components.ui.cardGroupItemShape
+import me.rerere.rikkahub.ui.components.ui.dragHandle
+import me.rerere.rikkahub.ui.components.ui.draggingScale
 import me.rerere.rikkahub.ui.components.ui.longPressReorder
 import me.rerere.rikkahub.ui.components.ui.rememberShareSheetState
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -594,10 +601,13 @@ private fun ModelList(
                             state = reorderableLazyListState,
                             key = item.id
                         ) { isDragging ->
+                            val canReorder = !selectionMode && searchQuery.isBlank()
                             ModelCard(
                                 model = item,
                                 selectionMode = selectionMode,
                                 selected = item.id in activeSelectedIds,
+                                canReorder = canReorder,
+                                dragHandleModifier = dragHandle(enabled = canReorder),
                                 onToggleSelect = {
                                     selectedIds = if (item.id in activeSelectedIds) {
                                         activeSelectedIds - item.id
@@ -609,17 +619,11 @@ private fun ModelList(
                                     selectionMode = true
                                     selectedIds = setOf(item.id)
                                 },
-                                onDelete = {
-                                    onUpdateProvider(providerSetting.delModel(item))
-                                },
                                 onEdit = { editedModel ->
                                     onUpdateProvider(providerSetting.editModel(editedModel))
                                 },
                                 parentProvider = providerSetting,
-                                modifier = longPressReorder(
-                                    isDragging,
-                                    enabled = !selectionMode && searchQuery.isBlank()
-                                ),
+                                modifier = Modifier.draggingScale(isDragging),
                             )
                         }
                     }
@@ -632,21 +636,6 @@ private fun ModelList(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset(y = -ScreenOffset),
-            leadingContent = if (!selectionMode && providerSetting.models.isNotEmpty()) {
-                {
-                    IconButton(
-                        onClick = {
-                            selectionMode = true
-                            selectedIds = emptySet()
-                        }
-                    ) {
-                        Icon(
-                            HugeIcons.CheckList,
-                            contentDescription = stringResource(R.string.setting_provider_page_batch_select)
-                        )
-                    }
-                }
-            } else null,
         ) {
             if (selectionMode) {
                 Row(
@@ -1452,9 +1441,10 @@ private fun ModelCard(
     modifier: Modifier = Modifier,
     selectionMode: Boolean = false,
     selected: Boolean = false,
+    canReorder: Boolean = false,
+    dragHandleModifier: Modifier = Modifier,
     onToggleSelect: () -> Unit = {},
     onEnterSelectionMode: () -> Unit = {},
-    onDelete: () -> Unit,
     onEdit: (Model) -> Unit,
     parentProvider: ProviderSetting
 ) {
@@ -1462,7 +1452,7 @@ private fun ModelCard(
         onEdit(it.copy(displayName = it.displayName.trim()))
     }
     val scope = rememberCoroutineScope()
-    var showDeleteDialog by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
 
     if (dialogState.isEditing) {
@@ -1544,16 +1534,28 @@ private fun ModelCard(
         }
     }
 
+    val cardShape = RoundedCornerShape(20.dp)
     Card(
-        onClick = {
-            if (selectionMode) {
-                onToggleSelect()
-            } else {
-                dialogState.open(model.copy())
-            }
-        },
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = {
+                    if (selectionMode) {
+                        onToggleSelect()
+                    } else {
+                        dialogState.open(model.copy())
+                    }
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (selectionMode) {
+                        onToggleSelect()
+                    } else {
+                        onEnterSelectionMode()
+                    }
+                },
+            ),
+        shape = cardShape,
         colors = CardDefaults.cardColors(
             containerColor = if (selectionMode && selected) {
                 MaterialTheme.colorScheme.secondaryContainer
@@ -1565,7 +1567,7 @@ private fun ModelCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
+                .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1610,40 +1612,19 @@ private fun ModelCard(
                 Checkbox(
                     checked = selected,
                     onCheckedChange = { onToggleSelect() },
-                    modifier = Modifier.padding(end = 8.dp),
+                    modifier = Modifier.padding(end = 4.dp),
                 )
-            } else {
-                ItemActionMenu(
-                    actions = listOf(
-                        ItemAction(
-                            text = stringResource(R.string.setting_provider_page_batch_select),
-                            icon = HugeIcons.CheckList,
-                            onClick = onEnterSelectionMode,
-                        ),
-                        ItemAction(
-                            text = stringResource(R.string.delete),
-                            icon = HugeIcons.Delete01,
-                            destructive = true,
-                            onClick = { showDeleteDialog = true },
-                        ),
-                    )
+            } else if (canReorder) {
+                Icon(
+                    imageVector = HugeIcons.DragDropHorizontal,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = dragHandleModifier
+                        .padding(8.dp)
+                        .size(20.dp),
                 )
             }
         }
-    }
-
-    RikkaConfirmDialog(
-        show = showDeleteDialog,
-        title = stringResource(R.string.confirm_delete),
-        confirmText = stringResource(R.string.delete),
-        dismissText = stringResource(R.string.cancel),
-        onConfirm = {
-            showDeleteDialog = false
-            onDelete()
-        },
-        onDismiss = { showDeleteDialog = false },
-    ) {
-        Text(stringResource(R.string.common_delete_confirm_message, model.displayName))
     }
 }
 

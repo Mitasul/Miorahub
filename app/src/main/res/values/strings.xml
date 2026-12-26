@@ -1966,7 +1966,7 @@
   <string name="workspace_detail_exit_selection">Exit selection</string>
   <string name="workspace_detail_name_exists">A file or folder with this name already exists</string>
   <string name="chat_page_chat_mode">Chat</string>
-  <string name="chat_page_work_mode">Work</string>
+  <string name="chat_page_work_mode">Task</string>
   <string name="chat_page_new_local_project">New project on this device</string>
   <string name="chat_page_local_project">My project</string>
   <string name="chat_page_save_html">Save HTML</string>

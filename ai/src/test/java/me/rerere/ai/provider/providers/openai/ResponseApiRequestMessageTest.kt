@@ -393,18 +393,24 @@ class ResponseApiRequestMessageTest {
     }
 
     @Test
-    fun `openai response api should include reasoning summary`() {
+    fun `openai response api should include reasoning summary when reasoning enabled`() {
         val providerSetting = ProviderSetting.OpenAI(
             baseUrl = "https://api.openai.com/v1"
         )
         val requestBody = invokeBuildRequestBody(
             providerSetting = providerSetting,
-            params = createReasoningParams()
+            params = createReasoningParams(reasoningLevel = ReasoningLevel.LOW)
         )
 
         val reasoning = requestBody["reasoning"]?.jsonObject
         assertTrue("reasoning should exist", reasoning != null)
         assertEquals("auto", reasoning!!["summary"]?.jsonPrimitive?.content)
+
+        val offBody = invokeBuildRequestBody(
+            providerSetting = providerSetting,
+            params = createReasoningParams(reasoningLevel = ReasoningLevel.OFF)
+        )
+        assertFalse(offBody["reasoning"]!!.jsonObject.containsKey("summary"))
     }
 
     @Test

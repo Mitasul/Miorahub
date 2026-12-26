@@ -49,13 +49,18 @@ class TranslationHandler(
 
             var messages = listOf(UIMessage.user(prompt))
             val streamChunkHandler = StreamChunkHandler(model)
+            val translateReasoning = if (settings.translateThinkingBudget <= 0) {
+                ReasoningLevel.OFF
+            } else {
+                ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget)
+            }
 
             providerHandler.streamText(
                 providerSetting = provider,
                 messages = messages,
                 params = TextGenerationParams(
                     model = model,
-                    reasoningLevel = ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget),
+                    reasoningLevel = translateReasoning,
                 ),
             ).collect { chunk ->
                 messages = streamChunkHandler.handle(messages, chunk)

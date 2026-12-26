@@ -24,6 +24,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.AiBrain01
@@ -254,6 +255,22 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
                     state = translateModel,
                     iconContainerColor = containerColor,
                     iconContentColor = contentColor,
+                )
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_thinking_budget)) },
+                    trailingContent = {
+                        val translateReasoning = if (settings.translateThinkingBudget <= 0) {
+                            ReasoningLevel.OFF
+                        } else {
+                            ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget)
+                        }
+                        ReasoningButton(
+                            reasoningLevel = translateReasoning,
+                            onUpdateReasoningLevel = {
+                                vm.updateSettings { latest -> latest.copy(translateThinkingBudget = it.budgetTokens) }
+                            },
+                        )
+                    },
                 )
                 modelItem(
                     icon = HugeIcons.ScanText,

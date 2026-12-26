@@ -241,7 +241,7 @@ internal fun FilesPicker(
                 )
 
                 // 分段列表：各项按显示条件依次占位，首尾项才有大圆角
-                val showMcp = conversation.config?.workMode == true && settings.mcpServers.isNotEmpty()
+                val showMcp = settings.mcpServers.isNotEmpty()
                 val showPhoneFiles = conversation.config?.workMode == true && isPhoneFilesSupported
                 val showPhoneUse = conversation.config?.workMode == true && PhoneUseManager.isSupported
                 // 限制了上下文消息数就是滚动上下文，旧消息会自动移出，不需要压缩

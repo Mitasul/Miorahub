@@ -183,9 +183,9 @@ class ChatService(
 
     private val conversationStore = object : ConversationStore {
         override suspend fun prepareWrite(): (Conversation) -> Conversation {
-            // 会话落库即视为开始，此时把助手的配置固定到会话上
+            // 会话落库即视为开始，此时把助手的配置固定到会话上，并清除 newConversation 标记
             val settings = settingsStore.awaitLoaded()
-            return { it.bindConfig(settings).fillModelSnapshots(settings) }
+            return { it.copy(newConversation = false).bindConfig(settings).fillModelSnapshots(settings) }
         }
 
         override suspend fun write(previous: Conversation?, current: Conversation) {
@@ -207,7 +207,14 @@ class ChatService(
         scope = appScope,
         store = conversationStore,
         createInitialConversation = { id ->
-            Conversation.ofId(id, assistantId = settingsStore.settingsFlow.value.getCurrentAssistant().id)
+            val currentSettings = settingsStore.settingsFlow.value
+            val currentAssistant = currentSettings.getCurrentAssistant()
+            val base = Conversation.ofId(id, assistantId = currentAssistant.id, newConversation = true)
+            if (currentAssistant.defaultWorkMode && currentAssistant.workspaceId != null) {
+                base.withWorkMode(currentSettings, currentAssistant.workspaceId)
+            } else {
+                base
+            }
         },
         onGenerationFinished = ::onSessionGenerationFinished,
         onSessionRemoved = memoryConsolidationScheduler::onConversationLeft,
@@ -390,11 +397,16 @@ class ChatService(
     private suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation {
         val settings = settingsStore.awaitLoaded()
         val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
-        return Conversation.ofId(
+        val base = Conversation.ofId(
             id = conversationId,
             assistantId = assistant.id,
             newConversation = true
         ).updateCurrentMessages(assistant.presetMessages)
+        return if (assistant.defaultWorkMode && assistant.workspaceId != null) {
+            base.withWorkMode(settings, assistant.workspaceId)
+        } else {
+            base
+        }
     }
 
     // 引入会话配置之前创建的会话没有固定配置，加载时按助手当前的值补上，之后不再随助手变化。
@@ -1321,10 +1333,34 @@ class ChatService(
     suspend fun setWorkMode(conversationId: Uuid, workspaceId: Uuid?) {
         withLoadedSession(conversationId) { session ->
             val settings = settingsStore.awaitLoaded()
+            val cur = session.state.value
+            val storedAssistant = settings.getStoredAssistantOf(cur)
+            val started = cur.messageNodes.size > storedAssistant.presetMessages.size ||
+                (cur.messageNodes.isNotEmpty() && !cur.newConversation)
+            if (started) {
+                // 对话开始后禁止在聊天与任务之间互相切换（仅允许已在任务模式下的会话更换工作区）
+                if (cur.workTarget == null || workspaceId == null) return@withLoadedSession
+            }
             session.updateMetadata(
                 transform = { it.withWorkMode(settings, workspaceId) },
                 persist = conversationRepo::updateConversationConfig,
             )
+            if (!started) {
+                settingsStore.update { latest ->
+                    latest.copy(
+                        assistants = latest.assistants.map { item ->
+                            if (item.id == storedAssistant.id) {
+                                item.copy(
+                                    defaultWorkMode = workspaceId != null,
+                                    workspaceId = workspaceId ?: item.workspaceId,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
+            }
         }
     }
 

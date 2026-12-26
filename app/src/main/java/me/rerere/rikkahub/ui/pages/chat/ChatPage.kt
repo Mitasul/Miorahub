@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +20,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
@@ -51,7 +53,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
@@ -329,6 +333,18 @@ private fun ChatPageContent(
         val targetId = workTarget?.workspaceId?.toString()
         if (targetId == null) null else workspaces.find { it.id == targetId }
     }
+    val storedAssistant = remember(setting.assistants, conversation.assistantId, assistant) {
+        setting.assistants.find { it.id == conversation.assistantId } ?: assistant
+    }
+    val conversationStarted = conversation.messageNodes.size > storedAssistant.presetMessages.size ||
+        (conversation.messageNodes.isNotEmpty() && !conversation.newConversation)
+
+    // 新建任务会话时若上次记录的工作区已被删除，自动回退绑定现有首个工作区
+    LaunchedEffect(conversation.id, conversationStarted, workTarget?.workspaceId, workspaces.size) {
+        if (!conversationStarted && workTarget != null && workspaces.isNotEmpty() && project == null) {
+            vm.setWorkMode(Uuid.parse(workspaces.first().id))
+        }
+    }
     if (choosingProject) {
         ProjectPicker(
             project = project,
@@ -381,8 +397,13 @@ private fun ChatPageContent(
             topBar = {
                 TopBar(
                     settings = setting,
+                    assistant = assistant,
+                    chatModel = currentChatModel,
+                    conversationStarted = conversationStarted,
+                    workspaceName = if (workTarget != null) project?.name else null,
                     onMemoryExclusionChange = { excluded -> scope.launch { vm.setMemoryExclusion(excluded) } },
                     onModeChange = { working ->
+                        if (conversationStarted) return@TopBar
                         val selected = assistant.workspaceId
                         when {
                             !working -> scope.launch { vm.setWorkMode(null) }
@@ -695,6 +716,10 @@ private fun ChatFilesPickerSheet(
 @Composable
 private fun TopBar(
     settings: Settings,
+    assistant: Assistant,
+    chatModel: Model?,
+    conversationStarted: Boolean,
+    workspaceName: String?,
     onModeChange: (Boolean) -> Unit,
     onMemoryExclusionChange: (Boolean) -> Unit,
     conversation: Conversation,
@@ -746,10 +771,49 @@ private fun TopBar(
             }
         },
         title = {
-            ChatModeSwitch(
-                working = conversation.workTarget != null,
-                onSwitch = onModeChange,
-            )
+            if (!conversationStarted) {
+                ChatModeSwitch(
+                    working = conversation.workTarget != null,
+                    onSwitch = onModeChange,
+                )
+            } else {
+                val isTask = conversation.workTarget != null
+                Surface(
+                    onClick = { titleState.open(conversation.title) },
+                    color = Color.Transparent,
+                ) {
+                    Column {
+                        val provider = chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
+                        Text(
+                            text = conversation.title.ifBlank {
+                                stringResource(
+                                    if (isTask) R.string.chat_page_work_mode else R.string.chat_page_new_chat
+                                )
+                            },
+                            maxLines = 1,
+                            style = MaterialTheme.typography.bodyMedium,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (chatModel != null && provider != null) {
+                            val prefix = if (isTask) {
+                                val wsSuffix = workspaceName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                "${stringResource(R.string.chat_page_work_mode)}$wsSuffix"
+                            } else {
+                                assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+                            }
+                            Text(
+                                text = "$prefix / ${chatModel.displayName} (${provider.name})",
+                                overflow = TextOverflow.Ellipsis,
+                                maxLines = 1,
+                                color = LocalContentColor.current.copy(0.65f),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
         },
         actions = {
             ChatTopBarCapsule(

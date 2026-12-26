@@ -421,8 +421,31 @@ class ChatCompletionsAPI(
                     }
 
                     else -> {
-                        if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", level.effort)
+                        val lowerId = params.model.modelId.lowercase()
+                        when {
+                            !level.isEnabled && (
+                                "qwen3" in lowerId ||
+                                    "deepseek-v3" in lowerId ||
+                                    "deepseek-v4" in lowerId ||
+                                    "hunyuan" in lowerId
+                                ) -> {
+                                put("enable_thinking", false)
+                            }
+
+                            !level.isEnabled && (
+                                "glm-4" in lowerId ||
+                                    "glm-5" in lowerId ||
+                                    "kimi-k2" in lowerId ||
+                                    "doubao" in lowerId ||
+                                    "seed" in lowerId ||
+                                    "mimo" in lowerId
+                                ) -> {
+                                put("thinking", buildJsonObject { put("type", "disabled") })
+                            }
+
+                            level != ReasoningLevel.AUTO -> {
+                                put("reasoning_effort", level.effort)
+                            }
                         }
                     }
                 }

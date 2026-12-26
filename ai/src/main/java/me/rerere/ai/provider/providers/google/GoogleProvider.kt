@@ -389,7 +389,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             }
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
                 put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", true)
+                    put("includeThoughts", params.reasoningLevel.isEnabled)
 
                     val isGeminiPro =
                         params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
@@ -410,10 +410,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         when (params.reasoningLevel) {
                             ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
                             ReasoningLevel.OFF -> {
-                                if (!isGeminiPro) {
-                                    put("thinkingBudget", 0)
-                                    put("includeThoughts", false)
-                                }
+                                // Gemini 2.5 Pro 不支持 budget=0，传允许的最低预算 128 并关闭 includeThoughts
+                                put("thinkingBudget", if (isGeminiPro) 128 else 0)
                             }
                             else -> put("thinkingBudget", params.reasoningLevel.budgetTokens)
                         }

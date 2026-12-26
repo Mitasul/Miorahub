@@ -40,7 +40,7 @@ class WorkModeTest {
         assertTrue(chat.enableWebSearch)
         assertNull(chat.workspaceId)
         assertTrue(chat.enabledSkills.isEmpty())
-        assertTrue(chat.mcpServers.isEmpty())
+        assertEquals(prepared.mcpServers, chat.mcpServers)
         assertEquals(listOf(LocalToolOption.TimeInfo), chat.localTools)
         val target = WorkTarget(Uuid.random())
         val project = prepared.forWorkTarget(target)

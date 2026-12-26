@@ -299,11 +299,11 @@ fun ChatInput(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                // Model Picker
+                                // Model Picker（仅显示图标，不显示模型名称）
                                 ModelSelectorButton(
                                     state = modelListState,
-                                    onlyIcon = false,
-                                    modifier = Modifier.widthIn(max = 156.dp),
+                                    onlyIcon = true,
+                                    modifier = Modifier,
                                 )
 
                                 // Reasoning

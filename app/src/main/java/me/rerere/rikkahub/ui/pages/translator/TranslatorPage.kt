@@ -66,6 +66,8 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import me.rerere.ui.toast.ToastType
 import kotlinx.coroutines.launch
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDataTransferVertical
@@ -80,6 +82,7 @@ import me.rerere.hugeicons.stroke.Translate
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
+import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.ui.components.ai.TranslationLanguages
 import me.rerere.rikkahub.ui.components.ai.translationLanguageName
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -107,8 +110,11 @@ fun TranslatorPage(vm: TranslatorVM = koinViewModel()) {
     val copiedText = stringResource(R.string.copied)
     val errorText = stringResource(R.string.translator_page_error)
 
+    val currentTranslateModel = remember(settings.providers, settings.translateModeId) {
+        settings.providers.findModelById(settings.translateModeId)
+    }
     // settings.init 为 true 时设置还没加载完，这时不提示没选模型
-    val modelMissing = !settings.init && settings.providers.findModelById(settings.translateModeId) == null
+    val modelMissing = !settings.init && currentTranslateModel == null
 
     LaunchedEffect(Unit) {
         vm.errorFlow.collect { error ->
@@ -126,6 +132,20 @@ fun TranslatorPage(vm: TranslatorVM = koinViewModel()) {
                     BackButton()
                 },
                 actions = {
+                    if (currentTranslateModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                        val translateReasoning = if (settings.translateThinkingBudget <= 0) {
+                            ReasoningLevel.OFF
+                        } else {
+                            ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget)
+                        }
+                        ReasoningButton(
+                            reasoningLevel = translateReasoning,
+                            onUpdateReasoningLevel = {
+                                vm.updateSettings { latest -> latest.copy(translateThinkingBudget = it.budgetTokens) }
+                            },
+                            onlyIcon = true,
+                        )
+                    }
                     ModelSelector(
                         modelId = settings.translateModeId,
                         onSelect = {

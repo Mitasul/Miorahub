@@ -272,7 +272,7 @@ class ResponseAPI(
             val reasoningModel = params.model.abilities.contains(ModelAbility.REASONING)
             if (reasoningModel) {
                 val reasoning = buildJsonObject {
-                    if (capabilities.supportsReasoningSummary) {
+                    if (capabilities.supportsReasoningSummary && params.reasoningLevel.isEnabled) {
                         put("summary", "auto")
                     }
                     capabilities.reasoningEffort(params.reasoningLevel, params.model.modelId)?.let { put("effort", it) }

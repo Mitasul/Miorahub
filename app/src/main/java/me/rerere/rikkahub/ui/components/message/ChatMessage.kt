@@ -431,10 +431,8 @@ private fun MessagePartsBlock(
                                     role = role,
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = settings.displaySetting.bubbleOpacity),
                                     onClick = { onUserMessageClick?.invoke() },
-                                    // 用户气泡不占满整行，和助手的回复错开
-                                    modifier = Modifier
-                                        .padding(start = 24.dp)
-                                        .animateContentSize(),
+                                    // 用户气泡不占满整行，和助手的回复错开；不加 animateContentSize 避免 clipToBounds 裁切末行文字下沿
+                                    modifier = Modifier.padding(start = 24.dp),
                                 ) {
                                     MarkdownBlock(
                                         content = part.text.replaceRegexes(
@@ -467,7 +465,6 @@ private fun MessagePartsBlock(
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                                                    modifier = Modifier.animateContentSize(),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
@@ -487,8 +484,6 @@ private fun MessagePartsBlock(
                                         ),
                                         streaming = streamingText,
                                         onClickCitation = handleClickCitation,
-                                        modifier = Modifier
-                                            .animateContentSize()
                                     )
                                 }
                             }
@@ -619,8 +614,8 @@ private fun ChatMessageBubble(
                     Modifier
                 },
             )
-            // MarkdownBlock 自带 4dp 的水平内边距
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            // MarkdownBlock 自带 4dp 的水平内边距；底部多留 2dp 余量防止特殊字体/公式下沿被圆角裁切
+            .padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 12.dp),
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
     }

@@ -1964,7 +1964,7 @@
   <string name="workspace_detail_exit_selection">退出選取</string>
   <string name="workspace_detail_name_exists">已有相同名稱的檔案或資料夾</string>
   <string name="chat_page_chat_mode">聊天</string>
-  <string name="chat_page_work_mode">工作</string>
+  <string name="chat_page_work_mode">任務</string>
   <string name="chat_page_new_local_project">新增本機專案</string>
   <string name="chat_page_local_project">我的專案</string>
   <string name="chat_page_save_html">儲存 HTML</string>

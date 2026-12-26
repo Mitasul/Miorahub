@@ -57,7 +57,19 @@ fun ReorderableListItemScope.longPressReorder(
 }
 
 @Composable
-private fun Modifier.draggingScale(isDragging: Boolean): Modifier {
+fun ReorderableCollectionItemScope.dragHandle(
+    enabled: Boolean = true,
+): Modifier {
+    val haptic = LocalHapticFeedback.current
+    return Modifier.draggableHandle(
+        enabled = enabled,
+        onDragStarted = { haptic.dragStarted() },
+        onDragStopped = { haptic.dragStopped() },
+    )
+}
+
+@Composable
+fun Modifier.draggingScale(isDragging: Boolean): Modifier {
     val scale by animateFloatAsState(if (isDragging) DraggingScale else 1f, label = "reorder_scale")
     return graphicsLayer {
         scaleX = scale

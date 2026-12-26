@@ -311,27 +311,6 @@ fun ChatDrawerContent(
                         scope.launch { conversationListState.scrollToItem(0) }
                     },
                 )
-
-                Surface(
-                    onClick = {
-                        selectionMode = !selectionMode
-                        if (!selectionMode) selectedIds = emptySet()
-                    },
-                    shape = CircleShape,
-                    color = if (selectionMode) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                ) {
-                    Icon(
-                        imageVector = HugeIcons.CheckList,
-                        contentDescription = stringResource(R.string.history_page_select),
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .size(16.dp),
-                    )
-                }
             }
         }
     }

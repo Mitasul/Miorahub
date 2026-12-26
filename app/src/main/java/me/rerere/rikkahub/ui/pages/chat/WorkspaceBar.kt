@@ -213,7 +213,7 @@ internal fun WorkspaceInlineChip(
     }
 
     val yolo = workspace?.isYoloEnabled() == true
-    val chipLabel = when {
+    val currentLabel = when {
         workspace == null -> stringResource(R.string.workspace_select)
         !cwd.isNullOrEmpty() -> "${workspace.name}/$cwd"
         else -> workspace.name
@@ -230,10 +230,11 @@ internal fun WorkspaceInlineChip(
                 }
             },
         ) {
-            Row(
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 8.dp, horizontal = 8.dp)
+                    .size(24.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = when {
@@ -241,20 +242,7 @@ internal fun WorkspaceInlineChip(
                         yolo -> HugeIcons.Zap
                         else -> HugeIcons.Folder01
                     },
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = chipLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 96.dp),
-                )
-                Icon(
-                    imageVector = HugeIcons.ArrowDown01,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                    contentDescription = currentLabel,
                 )
             }
         }
@@ -279,7 +267,13 @@ internal fun WorkspaceInlineChip(
                 DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = groupCount)) {
                     var idx = 0
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.workspace_select)) },
+                        text = {
+                            Text(
+                                text = "${stringResource(R.string.workspace_select)} ($currentLabel)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         leadingIcon = { Icon(HugeIcons.ArrowDataTransferVertical, null) },
                         shape = MenuDefaults.itemShape(index = idx++, count = primaryCount).shape,
                         onClick = {
