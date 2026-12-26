@@ -26,8 +26,8 @@ android {
         applicationId = "com.mitasul.miorahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 210
-        versionName = "1.6"
+        versionCode = 211
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

@@ -131,12 +131,24 @@ jobs:
           (cd dist && zip -j "mapping-${VERSION}.zip" "mapping-${VERSION}.txt" && rm "mapping-${VERSION}.txt")
           ls -l dist
 
+      - name: Cleanup deleted-tag releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXISTING_TAGS=$(gh api "repos/${{ github.repository }}/tags?per_page=100" --jq '.[].name')
+          for OLD_TAG in 1.4 1.5 1.6; do
+            if ! printf '%s\n' "$EXISTING_TAGS" | grep -Fxq "$OLD_TAG"; then
+              gh release delete "$OLD_TAG" --yes || true
+            fi
+          done
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.version }}
           name: v${{ steps.version.outputs.version }}
           draft: false
+          make_latest: true
           files: dist/*
 
       - name: Upload to Google Play
