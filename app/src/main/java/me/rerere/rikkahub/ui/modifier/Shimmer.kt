@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -37,10 +38,9 @@ fun Modifier.shimmer(
     durationMillis: Int = 1200,
     angle: Float = 20f, // 稍微倾斜的角度
     gradientWidthRatio: Float = 0.5f // 闪光宽度为组件宽度的一半
-): Modifier = composed { // 使用 composed 以便在 Modifier 内部使用 remember 和 LaunchedEffect 等
-    if (!isLoading) {
-        this
-    } else {
+): Modifier {
+    if (!isLoading) return this
+    return composed {
         val transition = rememberInfiniteTransition(label = "ShimmerTransition")
         val translateAnimation = transition.animateFloat(
             initialValue = 0f,
@@ -63,7 +63,7 @@ fun Modifier.shimmer(
         }
         // 直接在 Draw 阶段读取 DrawScope.size，避免使用 onGloballyPositioned 在每次消息长高/滚动时回写状态触发重排
         this
-            .graphicsLayer { alpha = 0.99f }
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 val width = size.width
                 val height = size.height

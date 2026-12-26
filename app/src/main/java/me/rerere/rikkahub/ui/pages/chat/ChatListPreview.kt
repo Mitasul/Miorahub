@@ -197,7 +197,13 @@ internal fun ChatListPreview(
             modifier = Modifier
                 .fillMaxSize()
                 .topFadingEdge(listTop)
-                .hazeSource(state = hazeState),
+                .then(
+                    if (settings.displaySetting.enableBlurEffect) {
+                        Modifier.hazeSource(state = hazeState)
+                    } else {
+                        Modifier
+                    }
+                ),
         ) {
             if (loaded && filtered.isEmpty()) {
                 item(key = PreviewEmptyKey) {

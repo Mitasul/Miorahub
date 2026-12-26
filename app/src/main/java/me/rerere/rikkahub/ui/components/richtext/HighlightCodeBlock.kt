@@ -26,11 +26,14 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,15 +43,23 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import me.rerere.bettertext.highlight.CodeHighlighter
 import me.rerere.bettertext.highlight.HighlightTextColorPalette
+import me.rerere.bettertext.highlight.LocalCodeHighlighter
+import me.rerere.bettertext.highlight.MAX_HIGHLIGHTED_LENGTH
 import me.rerere.bettertext.highlight.rememberHighlightedCode
 import me.rerere.bettertext.text.BetterText
 import me.rerere.hugeicons.HugeIcons
@@ -173,10 +184,16 @@ fun HighlightCodeBlock(
                 }
                 else -> {
                     val textStyle = LocalTextStyle.current.merge(style)
-                    val codeLines = remember(code) { code.lines() }
-                    val collapsedCode = remember(codeLines) { codeLines.take(COLLAPSE_LINES).joinToString("\n") }
-                    val displayCode = if (isExpanded) code else collapsedCode
-                    val displayLines = remember(displayCode) { displayCode.lines() }
+                    val autoCollapse = settings.displaySetting.codeBlockAutoCollapse
+                    val collapseSlice = remember(code, autoCollapse) {
+                        if (autoCollapse) takeFirstLines(code, COLLAPSE_LINES) else null
+                    }
+                    val hasMoreLines = collapseSlice?.second == true
+                    val displayCode = if (!isExpanded && collapseSlice != null) collapseSlice.first else code
+                    val displayLines = remember(displayCode, showLineNumbers) {
+                        if (showLineNumbers) displayCode.lines() else emptyList()
+                    }
+                    val isStreamingCode = !completeCodeBlock
 
                     // 如果显示行号且自动换行，需要逐行渲染以保持对齐
                     when {
@@ -186,6 +203,7 @@ fun HighlightCodeBlock(
                                 language = language,
                                 textStyle = textStyle,
                                 colorPalette = colorPalette,
+                                selectable = completeCodeBlock,
                             )
                         }
                         else -> {
@@ -198,13 +216,15 @@ fun HighlightCodeBlock(
                                 autoWrap = autoWrap,
                                 showLineNumbers = showLineNumbers,
                                 scrollState = scrollState,
+                                streaming = isStreamingCode,
+                                selectable = completeCodeBlock,
                             )
                         }
                     }
 
                     Spacer(Modifier.height(4.dp))
                     // 代码折叠按钮
-                    if (settings.displaySetting.codeBlockAutoCollapse && codeLines.size > COLLAPSE_LINES) {
+                    if (autoCollapse && hasMoreLines) {
                         Box(
                             modifier = Modifier
                                 .onClick {
@@ -249,13 +269,14 @@ private fun CodeBlockWithLineNumbersWrapped(
     language: String,
     textStyle: TextStyle,
     colorPalette: HighlightTextColorPalette,
+    selectable: Boolean,
 ) {
     val lineNumberWidth = remember(displayLines.size) {
         displayLines.size.toString().length
     }
     val codeStyle = codeTextStyle(textStyle)
     // 行号用普通的 Text，不参与选择；每行代码是一个 BetterText，选中多行时以换行连接
-    SelectableContent {
+    SelectableContent(enabled = selectable) {
         Column {
             displayLines.forEachIndexed { index, line ->
                 Row(
@@ -291,6 +312,8 @@ private fun CodeBlockDefault(
     autoWrap: Boolean,
     showLineNumbers: Boolean,
     scrollState: ScrollState,
+    streaming: Boolean,
+    selectable: Boolean,
 ) {
     Row(
         modifier = Modifier.then(
@@ -322,13 +345,103 @@ private fun CodeBlockDefault(
             }
         }
 
-        // 代码列：在横向滚动里宽度不受限，不会折行；自动换行时按可用宽度折行
-        SelectableContent {
+        // 代码列：流式输出或大段代码将语法高亮移至后台协程增量执行，主线程仅保留已着色前缀并零阻塞追加新字符
+        val highlighted = rememberStreamingHighlightedCode(
+            code = displayCode,
+            language = language,
+            colors = colorPalette,
+            streaming = streaming,
+        )
+        SelectableContent(enabled = selectable) {
             BetterText(
-                text = rememberHighlightedCode(displayCode, language, colorPalette),
+                text = highlighted,
                 style = codeTextStyle(textStyle),
             )
         }
+    }
+}
+
+private const val SYNC_HIGHLIGHT_MAX_CHARS = 1024
+private const val STREAMING_HIGHLIGHT_PACE_MS = 72L
+
+private fun takeFirstLines(text: String, maxLines: Int): Pair<String, Boolean> {
+    var pos = 0
+    var lines = 0
+    while (lines < maxLines) {
+        val nl = text.indexOf('\n', pos)
+        if (nl < 0) return text to false
+        lines++
+        if (lines == maxLines) {
+            val end = if (nl > 0 && text[nl - 1] == '\r') nl - 1 else nl
+            return text.substring(0, end) to (nl + 1 <= text.length)
+        }
+        pos = nl + 1
+    }
+    return text to false
+}
+
+/**
+ * 语法高亮（适配流式高频增长）：
+ * - 已闭合短代码块（<= 1024 字符）首帧同步着色，零闪烁；
+ * - 流式生成中或较长代码块在独立单协程拥有的 [CodeHighlighter] 上切到 [Dispatchers.Default] 增量着色，
+ *   主线程直接复用上一版已着色的前缀 Span 并拼上新增尾部纯文本，彻底消除主线程正则分词卡顿且不褪色闪烁。
+ */
+@Composable
+private fun rememberStreamingHighlightedCode(
+    code: String,
+    language: String,
+    colors: HighlightTextColorPalette,
+    streaming: Boolean,
+): AnnotatedString {
+    if (code.isEmpty() || code.length > MAX_HIGHLIGHTED_LENGTH) {
+        return remember(code) { AnnotatedString(code) }
+    }
+    val mainHighlighter = LocalCodeHighlighter.current
+    var cached by remember(language, colors) {
+        val initial = if (!streaming && code.length <= SYNC_HIGHLIGHT_MAX_CHARS) {
+            code to mainHighlighter.highlightToAnnotatedString(code, language, colors)
+        } else {
+            null
+        }
+        mutableStateOf(initial)
+    }
+
+    val currentCode by rememberUpdatedState(code)
+    val currentStreaming by rememberUpdatedState(streaming)
+    if (streaming || cached?.first != code) {
+        LaunchedEffect(language, colors) {
+            // CodeHighlighter 非线程安全，每个后台协程独占独立实例串行调用
+            val workerHighlighter = CodeHighlighter()
+            snapshotFlow { currentCode to currentStreaming }
+                .conflate()
+                .collect { (targetCode, isStreaming) ->
+                    if (targetCode.isNotEmpty() &&
+                        targetCode.length <= MAX_HIGHLIGHTED_LENGTH &&
+                        cached?.first != targetCode
+                    ) {
+                        val highlighted = withContext(Dispatchers.Default) {
+                            workerHighlighter.highlightToAnnotatedString(targetCode, language, colors)
+                        }
+                        cached = targetCode to highlighted
+                        if (isStreaming) {
+                            delay(STREAMING_HIGHLIGHT_PACE_MS)
+                        }
+                    }
+                }
+        }
+    }
+
+    val snap = cached
+    return when {
+        snap == null -> remember(code) { AnnotatedString(code) }
+        snap.first == code -> snap.second
+        code.startsWith(snap.first) -> remember(code, snap) {
+            buildAnnotatedString {
+                append(snap.second)
+                append(code, snap.first.length, code.length)
+            }
+        }
+        else -> remember(code) { AnnotatedString(code) }
     }
 }
 

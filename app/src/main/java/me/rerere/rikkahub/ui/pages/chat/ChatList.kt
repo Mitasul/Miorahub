@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.packInts
 import androidx.compose.ui.zIndex
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -321,14 +320,32 @@ private fun ChatListNormal(
             .fillMaxSize(),
     ) {
         // 停在底部时跟随输出；有置顶的用户消息时回复在它下面展开，不跟随
-        // 监听最后一个可见项（ScrollBottomKey）的像素偏移与 canScrollForward，每增长 1px 都即时平滑贴底
+        // 当底部占位项（ScrollBottomKey）已在可见视口内时，直接用 dispatchRawDelta 按精确像素差原地平移，
+        // 命中 Compose LazyListMeasureResult.tryToApplyScrollWithoutRemeasure，彻底消除 requestScrollToItem 的整表二次强制重测！
         LaunchedEffect(state) {
             snapshotFlow {
-                val last = state.layoutInfo.visibleItemsInfo.lastOrNull()
-                if (!state.canScrollForward || last == null) 0L else packInts(last.index, last.offset)
-            }.collect { packed ->
-                if (packed != 0L && !state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
-                    state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
+                val info = state.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                if (!state.canScrollForward || last == null) {
+                    0
+                } else if (last.index == info.totalItemsCount - 1) {
+                    val contentEnd = info.viewportEndOffset - info.afterContentPadding
+                    ((last.offset + last.size) - contentEnd).coerceAtLeast(1)
+                } else {
+                    Int.MAX_VALUE
+                }
+            }.collect { overflowPx ->
+                if (overflowPx > 0 && !state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
+                    if (overflowPx == Int.MAX_VALUE) {
+                        val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        state.scrollToItem(target)
+                    } else {
+                        val consumed = state.dispatchRawDelta(overflowPx.toFloat())
+                        if (consumed < 0.5f && state.canScrollForward) {
+                            val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            state.scrollToItem(target)
+                        }
+                    }
                 }
             }
         }
@@ -359,7 +376,13 @@ private fun ChatListNormal(
                 modifier = Modifier
                     .fillMaxSize()
                     .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
-                    .hazeSource(state = hazeState),
+                    .then(
+                        if (settings.displaySetting.enableBlurEffect) {
+                            Modifier.hazeSource(state = hazeState)
+                        } else {
+                            Modifier
+                        }
+                    ),
             ) {
             itemsIndexed(
                 items = conversation.messageNodes,
@@ -402,11 +425,10 @@ private fun ChatListNormal(
                                 onDelete(node.currentMessage)
                             },
                             onShare = {
-                                // 默认选中从第一条到这一条
-                                selectionState.start(
-                                    conversation.messageNodes.map { it.id }
-                                        .subList(0, conversation.messageNodes.indexOf(node) + 1)
-                                )
+                                // 默认选中从第一条到这一条（读取 conversationUpdated 避免每个流式分块都捕获新 conversation 导致历史消息集体无效重组）
+                                val nodes = conversationUpdated.messageNodes
+                                val end = (index + 1).coerceAtMost(nodes.size)
+                                selectionState.start(nodes.subList(0, end).map { it.id })
                             },
                             onUpdate = {
                                 onUpdateMessage(it)

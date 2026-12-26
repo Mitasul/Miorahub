@@ -494,7 +494,10 @@ private fun ChatPageContent(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
-        AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
+        AssistantBackground(
+            setting = setting,
+            modifier = if (setting.displaySetting.enableBlurEffect) Modifier.hazeSource(hazeState) else Modifier,
+        )
         val defaultProjectName = stringResource(R.string.chat_page_local_project)
         val latestConversation by rememberUpdatedState(conversation)
         val latestWorkspaces by rememberUpdatedState(workspaces)

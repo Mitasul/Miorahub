@@ -112,7 +112,9 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
@@ -890,6 +892,7 @@ class ChatService(
             var finishReason: AgentFinishReason? = null
             val compression = session.autoCompression
             var lastCheckpoint = TimeSource.Monotonic.markNow()
+            var lastLiveUpdateMark: TimeMark? = null
             var savedTools = false
             var pendingAgents = false
             var compressionStarted = false
@@ -943,11 +946,15 @@ class ChatService(
                                     }
                                 }
                                 session.replyMessageId.value = event.message.id
-                                // 通知等边缘副作用由 ChatNotificationManager 消费；
-                                // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
-                                appEventBus.tryEmit(
-                                    AppEvent.ChatGenerationUpdate(conversationId, event.message, senderName)
-                                )
+                                // 通知与后台唤醒锁续期只需低频心跳（通知节流 1s、唤醒锁续期 5min），
+                                // 按 500ms 节流广播可避免每个流式分块都唤醒主线程上的全局 AppEventBus 收集器
+                                val liveElapsed = lastLiveUpdateMark?.elapsedNow()
+                                if (liveElapsed == null || liveElapsed >= 500.milliseconds) {
+                                    lastLiveUpdateMark = TimeSource.Monotonic.markNow()
+                                    appEventBus.tryEmit(
+                                        AppEvent.ChatGenerationUpdate(conversationId, event.message, senderName)
+                                    )
+                                }
                                 val delegating = turn.subAgents != null && event.message.parts.any {
                                     it is UIMessagePart.Tool && it.toolName == SUB_AGENT_TOOL && it.startedAt != null && !it.isExecuted
                                 }
@@ -1151,6 +1158,8 @@ class ChatService(
                 assistantId = parent.assistantId,
                 conversationId = childId,
             )
+            var lastChildEmitMark: TimeMark? = null
+            var pendingChildMessage: UIMessage? = null
             val result = runSubAgent(
                 task = task,
                 rolePrompt = rolePrompt,
@@ -1164,13 +1173,26 @@ class ChatService(
                     when (event) {
                         is AgentEvent.MessageUpdated -> {
                             childSession.processingStatus.value = null
-                            childSession.update { it.upsertMessage(replyNodeId, event.message) }
-                            childSession.replyMessageId.value = event.message.id
+                            val elapsed = lastChildEmitMark?.elapsedNow()
+                            if (elapsed == null || elapsed >= 32.milliseconds) {
+                                pendingChildMessage = null
+                                lastChildEmitMark = TimeSource.Monotonic.markNow()
+                                childSession.update { it.upsertMessage(replyNodeId, event.message) }
+                                childSession.replyMessageId.value = event.message.id
+                            } else {
+                                pendingChildMessage = event.message
+                            }
                         }
                         is AgentEvent.Retrying -> {
                             childSession.processingStatus.value = retryStatus(event.attempt)
                         }
-                        is AgentEvent.Finished -> Unit
+                        is AgentEvent.Finished -> {
+                            pendingChildMessage?.let { leftover ->
+                                pendingChildMessage = null
+                                childSession.update { it.upsertMessage(replyNodeId, leftover) }
+                                childSession.replyMessageId.value = leftover.id
+                            }
+                        }
                     }
                 },
             )

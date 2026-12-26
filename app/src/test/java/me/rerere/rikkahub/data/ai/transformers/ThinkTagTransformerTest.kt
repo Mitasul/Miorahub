@@ -82,6 +82,23 @@ class ThinkTagTransformerTest {
         assertEquals(now, finishedResult.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
     }
 
+    @Test
+    fun `closed think tag keeps stable finishedAt across subsequent streaming answer chunks`() {
+        val cache = java.util.concurrent.ConcurrentHashMap<kotlin.uuid.Uuid, Instant>()
+        val t1 = Instant.parse("2026-08-20T00:00:01Z")
+        val t2 = Instant.parse("2026-08-20T00:00:02Z")
+        val base = UIMessage.assistant("<think>step 1</think>Hello")
+        val next = base.copy(parts = listOf(UIMessagePart.Text("<think>step 1</think>Hello world")))
+
+        val firstPass = listOf(base).transformThinkTags(t1, generationFinished = false, closedAtCache = cache).single()
+        val secondPass = listOf(next).transformThinkTags(t2, generationFinished = false, closedAtCache = cache).single()
+
+        val r1 = firstPass.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        val r2 = secondPass.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals(t1, r1.finishedAt)
+        assertEquals(r1, r2)
+    }
+
     private fun transform(text: String): UIMessage {
         val message = UIMessage.assistant(text)
         return listOf(message).transformThinkTags(now, generationFinished = true).single()

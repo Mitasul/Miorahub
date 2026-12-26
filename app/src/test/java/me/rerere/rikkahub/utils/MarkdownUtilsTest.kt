@@ -59,4 +59,13 @@ class MarkdownUtilsTest {
     fun `skip code`() {
         assertEquals("运行 即可\n结束", "运行 `ls` 即可\n\n```kotlin\nval a = 1\n```\n\n结束".stripMarkdown())
     }
+
+    @Test
+    fun `extractThinkingTitle returns latest standalone bold heading without allocations on plain text`() {
+        val thinking = "**分析需求**\n先检查输入条件。\n\n  **制定方案**  \n再逐步验证边界情况。"
+        assertEquals("制定方案", thinking.extractThinkingTitle())
+        assertEquals(null, "这是一段没有任何加粗标题的普通长思考过程\n第二行\n第三行".extractThinkingTitle())
+        assertEquals(null, "****".extractThinkingTitle())
+        assertEquals(null, "**   **".extractThinkingTitle())
+    }
 }

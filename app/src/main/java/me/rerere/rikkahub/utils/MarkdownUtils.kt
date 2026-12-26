@@ -60,22 +60,30 @@ private fun StringBuilder.appendInlines(nodes: List<MarkdownInline>) {
 }
 
 fun String.extractThinkingTitle(): String? {
-    // 按行分割文本
-    val lines = this.lines()
+    if (length < 5 || indexOf("**") < 0) return null
 
-    // 从后往前查找最后一个符合条件的加粗文本行
-    for (i in lines.indices.reversed()) {
-        val line = lines[i].trim()
+    // 从后往前按换行扫描最后一个独占整行的 **标题**，零列表分配、零正则编译
+    var end = length
+    while (end > 0) {
+        val newlineIndex = lastIndexOf('\n', end - 1)
+        var s = newlineIndex + 1
+        var e = end
+        while (s < e && this[s].isWhitespace()) s++
+        while (e > s && this[e - 1].isWhitespace()) e--
 
-        // 检查是否为加粗格式且独占一整行
-        val boldPattern = Regex("^\\*\\*(.+?)\\*\\*$")
-        val match = boldPattern.find(line)
-
-        if (match != null) {
-            // 返回加粗标记内的文本内容
-            return match.groupValues[1].trim().takeUnless { it.isBlank() }
+        if (e - s >= 5 &&
+            this[s] == '*' &&
+            this[s + 1] == '*' &&
+            this[e - 2] == '*' &&
+            this[e - 1] == '*'
+        ) {
+            var ts = s + 2
+            var te = e - 2
+            while (ts < te && this[ts].isWhitespace()) ts++
+            while (te > ts && this[te - 1].isWhitespace()) te--
+            return if (ts < te) substring(ts, te) else null
         }
+        end = newlineIndex
     }
-
     return null
 }

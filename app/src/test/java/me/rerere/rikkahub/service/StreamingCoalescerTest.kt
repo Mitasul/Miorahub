@@ -92,4 +92,27 @@ class StreamingCoalescerTest {
         assertEquals(2, updates.size)
         assertTrue(updates[1].message.getTools().single().isPending)
     }
+
+    @Test
+    fun `adaptive interval scales smoothly with streaming body length`() {
+        fun textMsg(chars: Int) = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("a".repeat(chars))),
+        )
+        val shortReasoning = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Reasoning("思考".repeat(100))),
+        )
+        val longReasoning = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Reasoning("思考".repeat(800))),
+        )
+
+        assertEquals(24L, adaptiveStreamingIntervalMs(textMsg(120)))
+        assertEquals(32L, adaptiveStreamingIntervalMs(textMsg(900)))
+        assertEquals(40L, adaptiveStreamingIntervalMs(textMsg(2400)))
+        assertEquals(48L, adaptiveStreamingIntervalMs(textMsg(6000)))
+        assertEquals(24L, adaptiveStreamingIntervalMs(shortReasoning))
+        assertEquals(32L, adaptiveStreamingIntervalMs(longReasoning))
+    }
 }

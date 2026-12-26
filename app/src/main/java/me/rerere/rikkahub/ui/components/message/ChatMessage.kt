@@ -489,8 +489,9 @@ private fun MessagePartsBlock(
                             }
                         }
 
-                        // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择
-                        SelectableContent {
+                        // 流式吐字期间暂停挂载 BetterSelectionContainer，消除整段数十个 BetterText 节点每帧触发 onGloballyPositioned；
+                        // 生成结束或非末尾静态段落立即恢复完整跨段选择体验
+                        SelectableContent(enabled = !streamingText) {
                             textContent()
                         }
                     }

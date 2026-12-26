@@ -15,8 +15,11 @@ private val LocalInSelectionContainer = staticCompositionLocalOf { false }
  * 里层的容器会把文字从外层拿走。
  */
 @Composable
-fun SelectableContent(content: @Composable () -> Unit) {
-    if (LocalInSelectionContainer.current) {
+fun SelectableContent(
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled || LocalInSelectionContainer.current) {
         content()
     } else {
         BetterSelectionContainer {
