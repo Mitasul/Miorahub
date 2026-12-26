@@ -325,12 +325,10 @@ private fun ChatListNormal(
         LaunchedEffect(state) {
             snapshotFlow {
                 val last = state.layoutInfo.visibleItemsInfo.lastOrNull()
-                state.canScrollForward to (if (last != null) packInts(last.index, last.offset) else 0L)
-            }.collect { (canForward, _) ->
-                if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
-                    if (canForward) {
-                        state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
-                    }
+                if (!state.canScrollForward || last == null) 0L else packInts(last.index, last.offset)
+            }.collect { packed ->
+                if (packed != 0L && !state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
+                    state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
                 }
             }
         }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -90,9 +91,14 @@ import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.SubAgentConfig
+import me.rerere.rikkahub.data.model.WorkDocument
+import me.rerere.rikkahub.data.model.WorkTarget
+import me.rerere.rikkahub.ui.components.ai.completion.ChatCompletionProvider
 import me.rerere.rikkahub.ui.components.message.LocalSubAgentMonitor
 import me.rerere.rikkahub.data.model.workTarget
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -490,6 +496,73 @@ private fun ChatPageContent(
     ) {
         AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
         val defaultProjectName = stringResource(R.string.chat_page_local_project)
+        val latestConversation by rememberUpdatedState(conversation)
+        val latestWorkspaces by rememberUpdatedState(workspaces)
+        val latestAssistant by rememberUpdatedState(assistant)
+        val latestShowModeSwitch by rememberUpdatedState(showModeSwitch)
+
+        val onMemoryExclusionChange = remember(scope, vm) {
+            { excluded: Boolean ->
+                scope.launch { vm.setMemoryExclusion(excluded) }
+                Unit
+            }
+        }
+        val onModeChange = remember(scope, vm, workspaceRepository, defaultProjectName) {
+            modeChange@{ working: Boolean ->
+                if (!latestShowModeSwitch) return@modeChange
+                val selected = latestAssistant.workspaceId
+                val currentWorkspaces = latestWorkspaces
+                when {
+                    !working -> scope.launch { vm.setWorkMode(null) }
+                    selected != null && currentWorkspaces.any { it.id == selected.toString() } -> {
+                        scope.launch { vm.setWorkMode(selected) }
+                    }
+                    currentWorkspaces.isNotEmpty() -> {
+                        scope.launch { vm.setWorkMode(Uuid.parse(currentWorkspaces.first().id)) }
+                    }
+                    else -> {
+                        scope.launch {
+                            val created = workspaceRepository.createLocalProject(defaultProjectName)
+                            vm.setWorkMode(Uuid.parse(created.id))
+                        }
+                    }
+                }
+                Unit
+            }
+        }
+        val onBack = remember(parentConversationId, imMode, bigScreen, navController) {
+            when {
+                parentConversationId != null -> ({ navigateToChatPage(navController, parentConversationId) })
+                imMode && !bigScreen -> navController::popBackStack
+                else -> null
+            }
+        }
+        val onNewChat = remember(navController) { { navigateToChatPage(navController) } }
+        val onShowOverview = remember(selectionState) {
+            {
+                selectionState.selecting = false
+                previewMode = true
+            }
+        }
+        val onExport = remember(selectionState) {
+            {
+                // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
+                previewMode = false
+                selectionState.start(latestConversation.messageNodes.map { it.id })
+            }
+        }
+        val onDelete = remember { { showDeleteConfirm = true } }
+        val onUpdateTitle = remember(vm) { { newTitle: String -> vm.updateTitle(newTitle) } }
+        val onChooseProject = remember { { choosingProject = true } }
+        val onShowFilesSheet = remember { { showFilesSheet = true } }
+        val onAnchorNextUserMessage = remember(chatScrollAnchor) {
+            { chatScrollAnchor.anchorNextUserMessage(latestConversation.messageNodes) }
+        }
+
+        val isGenerating = loadingJob != null
+        val settledNodes = if (isGenerating) emptyList() else conversation.messageNodes
+        val subAgents = conversation.config?.subAgents ?: assistant.defaultSubAgents
+
         Scaffold(
             topBar = {
                 TopBar(
@@ -498,26 +571,8 @@ private fun ChatPageContent(
                     chatModel = currentChatModel,
                     showModeSwitch = showModeSwitch,
                     workspaceName = if (workTarget != null) project?.name else null,
-                    onMemoryExclusionChange = { excluded -> scope.launch { vm.setMemoryExclusion(excluded) } },
-                    onModeChange = { working ->
-                        if (!showModeSwitch) return@TopBar
-                        val selected = assistant.workspaceId
-                        when {
-                            !working -> scope.launch { vm.setWorkMode(null) }
-                            selected != null && workspaces.any { it.id == selected.toString() } -> {
-                                scope.launch { vm.setWorkMode(selected) }
-                            }
-                            workspaces.isNotEmpty() -> {
-                                scope.launch { vm.setWorkMode(Uuid.parse(workspaces.first().id)) }
-                            }
-                            else -> {
-                                scope.launch {
-                                    val created = workspaceRepository.createLocalProject(defaultProjectName)
-                                    vm.setWorkMode(Uuid.parse(created.id))
-                                }
-                            }
-                        }
-                    },
+                    onMemoryExclusionChange = onMemoryExclusionChange,
+                    onModeChange = onModeChange,
                     conversationTitle = conversation.title,
                     isWorkMode = workTarget != null,
                     isSubAgentConversation = parentConversationId != null,
@@ -525,120 +580,39 @@ private fun ChatPageContent(
                     excludedFromMemory = conversation.config?.excludeFromMemory == true,
                     bigScreen = bigScreen,
                     drawerState = drawerState,
-                    onBack = when {
-                        parentConversationId != null -> ({ navigateToChatPage(navController, parentConversationId) })
-                        imMode && !bigScreen -> navController::popBackStack
-                        else -> null
-                    },
+                    onBack = onBack,
                     hazeState = hazeState,
                     showCapsuleBackground = listScrolledUnderTopBar,
-                    onNewChat = {
-                        navigateToChatPage(navController)
-                    },
-                    onShowOverview = {
-                        selectionState.selecting = false
-                        previewMode = true
-                    },
-                    onExport = {
-                        // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
-                        previewMode = false
-                        selectionState.start(conversation.messageNodes.map { it.id })
-                    },
-                    onDelete = {
-                        showDeleteConfirm = true
-                    },
-                    onUpdateTitle = {
-                        vm.updateTitle(it)
-                    }
+                    onNewChat = onNewChat,
+                    onShowOverview = onShowOverview,
+                    onExport = onExport,
+                    onDelete = onDelete,
+                    onUpdateTitle = onUpdateTitle,
                 )
             },
             bottomBar = {
-                val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
-                val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-                val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
-                var showBackgroundTasks by remember { mutableStateOf(false) }
-                if (showBackgroundTasks) {
-                    BackgroundTasksSheet(
-                        tasks = backgroundTasks,
-                        onStop = vm::stopBackgroundTask,
-                        onDismiss = { showBackgroundTasks = false },
-                    )
-                }
-                ChatInput(
-                    workspaceChip = {
-                        if (workTarget != null) {
-                            val settledNodes = if (loadingJob != null) emptyList() else conversation.messageNodes
-                            WorkspaceInlineChip(
-                                settledNodes = settledNodes,
-                                lastDocument = conversation.config?.lastDocument,
-                                workspaceCwd = conversation.workspaceCwd,
-                                workspace = project,
-                                repository = workspaceRepository,
-                                generating = loadingJob != null,
-                                subAgents = conversation.config?.subAgents ?: assistant.defaultSubAgents,
-                                supportsTools = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true,
-                                canSetSubAgents = parentConversationId == null && loadingJob == null,
-                                onSetSubAgents = vm::setSubAgents,
-                                scope = scope,
-                                onChoose = { choosingProject = true },
-                                onSaved = vm::recordDocument,
-                            )
-                        }
-                    },
-                    onStartVoiceMode = onStartVoiceMode,
-                    voiceState = voiceState,
-                    onStopVoiceMode = vm.voiceSession::stop,
-                    state = inputState,
-                    messageQueue = messageQueue,
-                    onRemoveQueuedMessage = vm::removeQueuedMessage,
-                    onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
-                    onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
-                    onResumeMessageQueue = vm::resumeMessageQueue,
-                    hasBackgroundTasks = backgroundTasks.isNotEmpty(),
-                    runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
-                    onShowBackgroundTasks = { showBackgroundTasks = true },
-                    loading = loadingJob != null,
-                    settings = setting,
+                ChatBottomBar(
+                    vm = vm,
+                    inputState = inputState,
+                    toaster = toaster,
+                    isGenerating = isGenerating,
+                    settledNodes = settledNodes,
+                    lastDocument = conversation.config?.lastDocument,
+                    workspaceCwd = conversation.workspaceCwd,
+                    workTarget = workTarget,
+                    project = project,
+                    workspaceRepository = workspaceRepository,
+                    subAgents = subAgents,
+                    parentConversationId = parentConversationId,
+                    setting = setting,
                     assistant = assistant,
-                    chatModel = currentChatModel,
+                    currentChatModel = currentChatModel,
                     hazeState = hazeState,
                     completionProviders = completionProviders,
-                    onCancelClick = {
-                        vm.stopGeneration()
-                    },
-                    onSendClick = {
-                        if (currentChatModel == null) {
-                            toaster.show("请先选择模型", type = ToastType.Error)
-                            return@ChatInput
-                        }
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(inputState.getContents())
-                        }
-                        inputState.clearInput()
-                    },
-                    onLongSendClick = {
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false)
-                        }
-                        inputState.clearInput()
-                    },
-                    onUpdateChatModel = vm::setChatModel,
-                    onUpdateAssistant = vm::updateAssistant,
-                    onMoreClick = {
-                        showFilesSheet = true
-                    },
+                    onStartVoiceMode = onStartVoiceMode,
+                    onChooseProject = onChooseProject,
+                    onShowFilesSheet = onShowFilesSheet,
+                    onAnchorNextUserMessage = onAnchorNextUserMessage,
                 )
             },
             containerColor = Color.Transparent,
@@ -751,6 +725,121 @@ private fun ChatPageContent(
             )
         }
     }
+}
+
+/**
+ * 独立于流式消息列表的输入底栏：仅接收稳定配置与生成状态布尔值，不捕获实时变化的 [Conversation]，
+ * 从而在流式吐字期间 100% 跳过输入框、工具栏与毛玻璃背景层的无效重组。
+ */
+@Composable
+private fun ChatBottomBar(
+    vm: ChatVM,
+    inputState: ChatInputState,
+    toaster: me.rerere.ui.toast.ToasterState,
+    isGenerating: Boolean,
+    settledNodes: List<MessageNode>,
+    lastDocument: WorkDocument?,
+    workspaceCwd: String?,
+    workTarget: WorkTarget?,
+    project: WorkspaceEntity?,
+    workspaceRepository: WorkspaceRepository,
+    subAgents: SubAgentConfig,
+    parentConversationId: Uuid?,
+    setting: Settings,
+    assistant: Assistant,
+    currentChatModel: Model?,
+    hazeState: HazeState,
+    completionProviders: List<ChatCompletionProvider>,
+    onStartVoiceMode: () -> Unit,
+    onChooseProject: () -> Unit,
+    onShowFilesSheet: () -> Unit,
+    onAnchorNextUserMessage: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
+    val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
+    val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
+    var showBackgroundTasks by remember { mutableStateOf(false) }
+    if (showBackgroundTasks) {
+        BackgroundTasksSheet(
+            tasks = backgroundTasks,
+            onStop = vm::stopBackgroundTask,
+            onDismiss = { showBackgroundTasks = false },
+        )
+    }
+    ChatInput(
+        workspaceChip = {
+            if (workTarget != null) {
+                WorkspaceInlineChip(
+                    settledNodes = settledNodes,
+                    lastDocument = lastDocument,
+                    workspaceCwd = workspaceCwd,
+                    workspace = project,
+                    repository = workspaceRepository,
+                    generating = isGenerating,
+                    subAgents = subAgents,
+                    supportsTools = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true,
+                    canSetSubAgents = parentConversationId == null && !isGenerating,
+                    onSetSubAgents = vm::setSubAgents,
+                    scope = scope,
+                    onChoose = onChooseProject,
+                    onSaved = vm::recordDocument,
+                )
+            }
+        },
+        onStartVoiceMode = onStartVoiceMode,
+        voiceState = voiceState,
+        onStopVoiceMode = vm.voiceSession::stop,
+        state = inputState,
+        messageQueue = messageQueue,
+        onRemoveQueuedMessage = vm::removeQueuedMessage,
+        onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
+        onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
+        onResumeMessageQueue = vm::resumeMessageQueue,
+        hasBackgroundTasks = backgroundTasks.isNotEmpty(),
+        runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
+        onShowBackgroundTasks = { showBackgroundTasks = true },
+        loading = isGenerating,
+        settings = setting,
+        assistant = assistant,
+        chatModel = currentChatModel,
+        hazeState = hazeState,
+        completionProviders = completionProviders,
+        onCancelClick = {
+            vm.stopGeneration()
+        },
+        onSendClick = {
+            if (currentChatModel == null) {
+                toaster.show("请先选择模型", type = ToastType.Error)
+                return@ChatInput
+            }
+            if (inputState.isEditing()) {
+                vm.handleMessageEdit(
+                    parts = inputState.getContents(),
+                    messageId = inputState.editingMessage!!,
+                )
+            } else {
+                onAnchorNextUserMessage()
+                vm.handleMessageSend(inputState.getContents())
+            }
+            inputState.clearInput()
+        },
+        onLongSendClick = {
+            if (inputState.isEditing()) {
+                vm.handleMessageEdit(
+                    parts = inputState.getContents(),
+                    messageId = inputState.editingMessage!!,
+                )
+            } else {
+                onAnchorNextUserMessage()
+                vm.handleMessageSend(content = inputState.getContents(), answer = false)
+            }
+            inputState.clearInput()
+        },
+        onUpdateChatModel = vm::setChatModel,
+        onUpdateAssistant = vm::updateAssistant,
+        onMoreClick = onShowFilesSheet,
+    )
 }
 
 @Composable

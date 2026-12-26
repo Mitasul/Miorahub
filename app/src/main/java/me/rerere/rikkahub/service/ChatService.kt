@@ -1205,6 +1205,7 @@ class ChatService(
     private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid, subAgentsRequested: Boolean) {
         if (ModelAbility.TOOL in turn.model.abilities) return
         if (subAgentsRequested || shouldUseExternalWebSearch(turn.assistant, turn.model) ||
+            turn.assistant.enabledSkills.isNotEmpty() ||
             mcpManager.getAllAvailableTools(turn.assistant).isNotEmpty()
         ) {
             addError(

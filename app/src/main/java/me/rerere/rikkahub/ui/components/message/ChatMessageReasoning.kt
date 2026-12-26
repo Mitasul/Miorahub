@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,8 +50,6 @@ import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
-import me.rerere.rikkahub.ui.components.richtext.rememberSmoothStreamingText
-import me.rerere.rikkahub.ui.components.richtext.smoothStreamingHeight
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.stepIconTint
@@ -60,9 +59,6 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
 import kotlin.time.Clock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.DurationUnit
 
 enum class ReasoningCardState(val expanded: Boolean) {
     Collapsed(false),
@@ -73,10 +69,10 @@ enum class ReasoningCardState(val expanded: Boolean) {
 @Stable
 private class ReasoningState(
     val scrollState: ScrollState,
-    initialDuration: Duration,
+    initialTenths: Int,
 ) {
     var expandState by mutableStateOf(ReasoningCardState.Collapsed)
-    var duration by mutableStateOf(initialDuration)
+    var durationTenths by mutableIntStateOf(initialTenths)
 
     fun onExpandedChange(nextExpanded: Boolean, loading: Boolean) {
         expandState = if (loading) {
@@ -97,10 +93,11 @@ private fun rememberReasoningState(
     val scrollState = rememberScrollState()
 
     val state = remember(reasoning.createdAt) {
+        val elapsed = reasoning.finishedAt?.let { it - reasoning.createdAt }
+            ?: (Clock.System.now() - reasoning.createdAt)
         ReasoningState(
             scrollState = scrollState,
-            initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
-                ?: (Clock.System.now() - reasoning.createdAt)
+            initialTenths = (elapsed.inWholeMilliseconds / 100L).coerceAtLeast(0L).toInt(),
         )
     }
 
@@ -137,9 +134,13 @@ private fun rememberReasoningState(
     LaunchedEffect(loading) {
         if (loading) {
             while (isActive) {
-                state.duration = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
-                delay(50)
+                val elapsed = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
+                state.durationTenths = (elapsed.inWholeMilliseconds / 100L).coerceAtLeast(0L).toInt()
+                delay(100)
             }
+        } else {
+            val elapsed = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
+            state.durationTenths = (elapsed.inWholeMilliseconds / 100L).coerceAtLeast(0L).toInt()
         }
     }
 
@@ -202,18 +203,12 @@ private fun ReasoningContent(
             scope = AssistantAffectScope.ASSISTANT,
             visual = true,
         )
-        val smoothReasoning = rememberSmoothStreamingText(
-            content = rawReasoning,
-            streaming = loading,
-        )
         val reasoningContent = @Composable {
             MarkdownBlock(
-                content = smoothReasoning.text,
+                content = rawReasoning,
                 style = reasoningTextStyle,
-                streaming = smoothReasoning.isRevealing,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .smoothStreamingHeight(active = smoothReasoning.isRevealing && !isPreview),
+                streaming = loading,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择
@@ -264,7 +259,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                 Text(
                     text = stringResource(
                         R.string.deep_thinking_seconds,
-                        state.duration.toDouble(DurationUnit.SECONDS).toFloat()
+                        state.durationTenths / 10f
                     ),
                     style = stepLabelTextStyle.copy(fontFamily = chatFontFamily),
                     color = stepLabelColor(),
@@ -273,9 +268,9 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             }
         },
         extra = {
-            if (showThinkingTitle && state.duration > 0.seconds) {
+            if (showThinkingTitle && state.durationTenths > 0) {
                 Text(
-                    text = state.duration.toString(DurationUnit.SECONDS, 1),
+                    text = "${state.durationTenths / 10f}s",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = chatFontFamily),
                     color = stepLabelColor(),
                     modifier = Modifier.shimmer(isLoading = loading),

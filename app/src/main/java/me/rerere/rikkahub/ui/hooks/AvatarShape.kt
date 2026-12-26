@@ -14,7 +14,8 @@ import kotlin.math.roundToInt
 
 @Composable
 fun rememberAvatarShape(loading: Boolean): Shape {
-    val infiniteTransition = rememberInfiniteTransition()
+    if (!loading) return CircleShape
+    val infiniteTransition = rememberInfiniteTransition(label = "AvatarLoadingRotation")
     val rotateAngle = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -23,7 +24,8 @@ fun rememberAvatarShape(loading: Boolean): Shape {
                 durationMillis = 3000,
                 easing = LinearEasing
             ),
-        )
+        ),
+        label = "AvatarRotateAngle",
     )
-    return if (loading) MaterialShapes.Cookie6Sided.toShape(rotateAngle.value.roundToInt()) else CircleShape
+    return MaterialShapes.Cookie6Sided.toShape(rotateAngle.value.roundToInt())
 }

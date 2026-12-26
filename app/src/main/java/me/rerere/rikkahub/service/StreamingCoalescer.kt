@@ -19,7 +19,7 @@ import kotlin.uuid.Uuid
  * 首包输出、工具执行完成、待审批工具、重试与结束事件均保持零延迟立即下发。
  */
 internal fun Flow<AgentEvent>.coalesceStreamingUpdates(
-    intervalMs: Long = 16L,
+    intervalMs: Long = 8L,
     timeSource: TimeSource = TimeSource.Monotonic,
 ): Flow<AgentEvent> = channelFlow {
     val mutex = Mutex()

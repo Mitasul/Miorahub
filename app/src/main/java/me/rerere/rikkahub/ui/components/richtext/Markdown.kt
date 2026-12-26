@@ -200,9 +200,13 @@ fun MarkdownBlock(
             inlineLink = { link -> citationWidget(link) { currentOnClickCitation(it) } },
             inlineCodePrefix = { code -> parseColorCode(code)?.let(::ColorSwatch) },
             textDecorations = { text ->
-                TEXT_COLOR.findAll(text).mapNotNull { match ->
-                    parseColorCode(match.value)?.let { InlineDecoration(match.range.first, ColorSwatch(it)) }
-                }.toList()
+                if ('#' !in text && !text.contains("rgb")) {
+                    emptyList()
+                } else {
+                    TEXT_COLOR.findAll(text).mapNotNull { match ->
+                        parseColorCode(match.value)?.let { InlineDecoration(match.range.first, ColorSwatch(it)) }
+                    }.toList()
+                }
             },
         )
     }

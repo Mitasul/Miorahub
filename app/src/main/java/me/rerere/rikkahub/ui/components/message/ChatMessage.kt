@@ -86,8 +86,6 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
-import me.rerere.rikkahub.ui.components.richtext.rememberSmoothStreamingText
-import me.rerere.rikkahub.ui.components.richtext.smoothStreamingHeight
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.components.ui.FaviconRow
@@ -173,14 +171,14 @@ fun ChatMessage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 ChatMessageAssistantAvatar(
-                    message = message,
+                    isAssistant = message.role == MessageRole.ASSISTANT,
                     model = model,
                     assistant = assistant,
                     loading = loading,
                     modifier = Modifier.weight(1f)
                 )
                 ChatMessageUserAvatar(
-                    message = message,
+                    isUser = message.role == MessageRole.USER,
                     avatar = settings.userAvatar,
                     nickname = settings.userNickname,
                     modifier = Modifier.weight(1f)
@@ -242,10 +240,12 @@ fun ChatMessage(
             }
         }
 
-        EditedFilesList(
-            parts = message.parts,
-            assistant = assistant,
-        )
+        if (assistant?.workspaceId != null && message.parts.any { it is UIMessagePart.Tool }) {
+            EditedFilesList(
+                parts = message.parts,
+                assistant = assistant,
+            )
+        }
 
         ProvideTextStyle(textStyle) {
             ChatMessageNerdLine(message = message)
@@ -338,14 +338,16 @@ private fun MessagePartsBlock(
             }
         }
     }
-    LaunchedEffect(settings.displaySetting) {
-        snapshotFlow { partsState }
-            .debounce(50.milliseconds)
-            .collect { parts ->
-                if (parts.isNotEmpty() && loading && settings.displaySetting.enableMessageGenerationHapticEffect) {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+    if (loading && settings.displaySetting.enableMessageGenerationHapticEffect) {
+        LaunchedEffect(Unit) {
+            snapshotFlow { partsState }
+                .debounce(50.milliseconds)
+                .collect { parts ->
+                    if (parts.isNotEmpty()) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                    }
                 }
-            }
+        }
     }
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
@@ -367,7 +369,6 @@ private fun MessagePartsBlock(
                         ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
                     }
                     ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
                         steps = block.steps,
                         collapsedVisibleCount = collapsedVisibleCount,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
@@ -451,28 +452,23 @@ private fun MessagePartsBlock(
                                     scope = AssistantAffectScope.ASSISTANT,
                                     visual = true,
                                 )
-                                val smooth = rememberSmoothStreamingText(
-                                    content = rawContent,
-                                    streaming = streamingText,
-                                )
                                 if (settings.displaySetting.showAssistantBubble) {
                                     val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph
                                     // 拆成多个气泡只影响显示，消息本身还是一条
-                                    val paragraphs = remember(smooth.text, splitByParagraph) {
+                                    val paragraphs = remember(rawContent, splitByParagraph) {
                                         if (splitByParagraph) {
-                                            splitMarkdownParagraphs(smooth.text).ifEmpty { listOf(smooth.text) }
+                                            splitMarkdownParagraphs(rawContent).ifEmpty { listOf(rawContent) }
                                         } else {
-                                            listOf(smooth.text)
+                                            listOf(rawContent)
                                         }
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         paragraphs.fastForEachIndexed { index, paragraph ->
-                                            val activeBubble = smooth.isRevealing && index == paragraphs.lastIndex
+                                            val activeBubble = streamingText && index == paragraphs.lastIndex
                                             key(index) {
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                                                    modifier = Modifier.smoothStreamingHeight(active = activeBubble),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
@@ -485,10 +481,9 @@ private fun MessagePartsBlock(
                                     }
                                 } else {
                                     MarkdownBlock(
-                                        content = smooth.text,
-                                        streaming = smooth.isRevealing,
+                                        content = rawContent,
+                                        streaming = streamingText,
                                         onClickCitation = handleClickCitation,
-                                        modifier = Modifier.smoothStreamingHeight(active = smooth.isRevealing),
                                     )
                                 }
                             }

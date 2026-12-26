@@ -472,7 +472,6 @@ internal fun Settings.retryPolicy() =
 internal fun Assistant.forWorkTarget(target: WorkTarget?): Assistant = if (target == null) {
     copy(
         workspaceId = null,
-        enabledSkills = emptySet(),
         localTools = localTools.filterNot {
             it == LocalToolOption.PhoneUse ||
                 it == LocalToolOption.PhoneFiles ||

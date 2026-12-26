@@ -34,23 +34,28 @@ internal fun Modifier.chatInputHaze(
     shape: RoundedCornerShape,
 ): Modifier {
     if (!displaySetting.enableBlurEffect) return this
+    val input = remember(hazeState) { HazeInput.Sources(hazeState) }
     return when (displaySetting.backgroundEffectType) {
-        BackgroundEffectType.BLUR -> hazeBlur(
-            input = HazeInput.Sources(hazeState),
-            style = HazeBlurStyle.Material3 {
-                blurRadius(12.dp)
-            },
-        )
+        BackgroundEffectType.BLUR -> {
+            val blurStyle = remember {
+                HazeBlurStyle.Material3 {
+                    blurRadius(12.dp)
+                }
+            }
+            hazeBlur(
+                input = input,
+                style = blurStyle,
+            )
+        }
 
         BackgroundEffectType.GLASS -> {
             val darkMode = LocalDarkMode.current
-            val baseStyle = GlassStyle.material3(
-                containerColor = containerColor,
-                tint = containerColor.copy(alpha = 0.3f),
-            )
-            // 2.1.0 起样式按实例比较，记住它，避免每次重组都换一个新样式
-            val style = remember(baseStyle, darkMode, shape) {
-                baseStyle.then {
+            // 2.1.0 起 GlassStyle 按实例比较，必须在 remember 内部构造并以值类型参数为 key，避免每次重组新建实例触发着色器重建
+            val style = remember(containerColor, darkMode, shape) {
+                GlassStyle.material3(
+                    containerColor = containerColor,
+                    tint = containerColor.copy(alpha = 0.3f),
+                ).then {
                     appearanceResponse(dark = darkMode)
                     // Keep background text from competing with the input text.
                     optics {
@@ -63,7 +68,7 @@ internal fun Modifier.chatInputHaze(
                 }
             }
             hazeGlass(
-                input = HazeInput.Sources(hazeState),
+                input = input,
                 style = style,
             )
         }

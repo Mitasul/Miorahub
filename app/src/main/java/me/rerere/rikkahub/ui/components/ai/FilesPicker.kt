@@ -293,7 +293,7 @@ internal fun FilesPicker(
                             (if (assistant.promptPresetId == null) 0 else 1) +
                             assistant.modeInjectionIds.size +
                             assistant.lorebookIds.size +
-                            (if (conversation.config?.workMode == true) assistant.enabledSkills.size else 0)
+                            assistant.enabledSkills.size
                     SegmentedListItem(
                         onClick = { page = FilesPickerPage.EXTENSIONS },
                         shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
@@ -417,7 +417,7 @@ private fun ExtensionPickerPage(
             conversation = conversation,
             draft = draft,
             onSelectPromptPreset = onSelectPromptPreset,
-            showSkills = conversation.config?.workMode == true,
+            showSkills = true,
             settings = settings,
             onUpdate = onUpdateAssistant,
             modifier = Modifier.weight(1f),

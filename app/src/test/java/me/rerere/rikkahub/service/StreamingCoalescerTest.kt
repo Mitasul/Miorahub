@@ -42,7 +42,7 @@ class StreamingCoalescerTest {
                 emit(AgentEvent.MessageUpdated(finalMsg))
                 emit(AgentEvent.Finished(finalMsg, AgentFinishReason.Completed))
             }
-                .coalesceStreamingUpdates(intervalMs = 16L, timeSource = timeSource)
+                .coalesceStreamingUpdates(intervalMs = 8L, timeSource = timeSource)
                 .toList(received)
         }
 
@@ -85,7 +85,7 @@ class StreamingCoalescerTest {
             emit(AgentEvent.MessageUpdated(pendingTool))
             emit(AgentEvent.Finished(pendingTool, AgentFinishReason.AwaitingApproval(setOf("call_1"))))
         }
-            .coalesceStreamingUpdates(intervalMs = 16L, timeSource = timeSource)
+            .coalesceStreamingUpdates(intervalMs = 8L, timeSource = timeSource)
             .toList()
 
         val updates = received.filterIsInstance<AgentEvent.MessageUpdated>()
