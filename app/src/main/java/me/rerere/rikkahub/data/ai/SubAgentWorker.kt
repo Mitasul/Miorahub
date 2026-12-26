@@ -20,7 +20,6 @@ import me.rerere.rikkahub.data.ai.tools.localProjectTools
 import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.service.coalesceStreamingUpdates
 import me.rerere.workspace.WorkspaceShellStatus
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
@@ -126,7 +125,7 @@ internal suspend fun runSubAgent(
         retry = retry,
     )
     var finished: AgentEvent.Finished? = null
-    val rawFlow = runAgent(request, object : AgentHooks {
+    runAgent(request, object : AgentHooks {
         override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
             return StepRequest(listOf(UIMessage.system(instructions)) + messages, params)
         }
@@ -140,9 +139,7 @@ internal suspend fun runSubAgent(
             message.transformNewParts(newPartsFrom) {
                 it.transformThinkTags(now = Clock.System.now(), generationFinished = true)
             }
-    })
-    val agentFlow = if (stream) rawFlow.coalesceStreamingUpdates() else rawFlow
-    agentFlow.collect { event ->
+    }).collect { event ->
         onEvent(event)
         if (event is AgentEvent.Finished) {
             finished = event

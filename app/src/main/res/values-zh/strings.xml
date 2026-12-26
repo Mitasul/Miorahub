@@ -2088,4 +2088,6 @@
   <string name="chat_page_task_timeout">Android 已结束后台任务，打开会话后可继续。</string>
   <string name="chat_page_task_background_unavailable">暂时无法在后台运行，请保持应用在前台。</string>
   <string name="chat_page_task_empty_response">模型没有返回正文或工具调用，请检查服务商或重试。</string>
+  <string name="setting_page_preferences_network_force_http1">强制使用 HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">部分代理环境下长对话请求报 \"stream was reset\" 时可尝试开启，重启应用后生效</string>
 </resources>

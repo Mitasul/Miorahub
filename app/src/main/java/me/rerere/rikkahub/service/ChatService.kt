@@ -925,7 +925,7 @@ class ChatService(
                     )
                     var pausedMessage: UIMessage? = null
                     finishReason = null
-                    runAgent(segment, hooks).coalesceStreamingUpdates().flowOn(Dispatchers.IO).collect { event ->
+                    runAgent(segment, hooks).flowOn(Dispatchers.IO).collect { event ->
                         when (event) {
                             is AgentEvent.MessageUpdated -> {
                                 // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
@@ -938,7 +938,7 @@ class ChatService(
                                             val output = event.message.projectDocument(executionTarget) ?: return@update updated
                                             updated.copy(config = config.copy(lastDocument = output))
                                         }
-                                        event.message.getTools().any { it.isPending } -> {
+                                        event.message.parts.any { it is UIMessagePart.Tool && it.isPending } -> {
                                             val origin = ToolOrigin(event.message.id, executionTarget, turn.workspaceUpdatedAt)
                                             updated.copy(config = config.copy(toolOrigin = origin))
                                         }
@@ -1158,8 +1158,6 @@ class ChatService(
                 assistantId = parent.assistantId,
                 conversationId = childId,
             )
-            var lastChildEmitMark: TimeMark? = null
-            var pendingChildMessage: UIMessage? = null
             val result = runSubAgent(
                 task = task,
                 rolePrompt = rolePrompt,
@@ -1173,26 +1171,13 @@ class ChatService(
                     when (event) {
                         is AgentEvent.MessageUpdated -> {
                             childSession.processingStatus.value = null
-                            val elapsed = lastChildEmitMark?.elapsedNow()
-                            if (elapsed == null || elapsed >= 32.milliseconds) {
-                                pendingChildMessage = null
-                                lastChildEmitMark = TimeSource.Monotonic.markNow()
-                                childSession.update { it.upsertMessage(replyNodeId, event.message) }
-                                childSession.replyMessageId.value = event.message.id
-                            } else {
-                                pendingChildMessage = event.message
-                            }
+                            childSession.update { it.upsertMessage(replyNodeId, event.message) }
+                            childSession.replyMessageId.value = event.message.id
                         }
                         is AgentEvent.Retrying -> {
                             childSession.processingStatus.value = retryStatus(event.attempt)
                         }
-                        is AgentEvent.Finished -> {
-                            pendingChildMessage?.let { leftover ->
-                                pendingChildMessage = null
-                                childSession.update { it.upsertMessage(replyNodeId, leftover) }
-                                childSession.replyMessageId.value = leftover.id
-                            }
-                        }
+                        is AgentEvent.Finished -> Unit
                     }
                 },
             )

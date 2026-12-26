@@ -2088,4 +2088,6 @@
   <string name="chat_page_task_timeout">Android ended the background session. Open the chat to continue.</string>
   <string name="chat_page_task_background_unavailable">Background execution is unavailable. Keep the app open for this task.</string>
   <string name="chat_page_task_empty_response">The model returned no answer or tool call. Check the provider or try again.</string>
+  <string name="setting_page_preferences_network_force_http1">Force HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">Try enabling this if long conversations fail with \"stream was reset\" behind some proxies. Takes effect after restarting the app.</string>
 </resources>

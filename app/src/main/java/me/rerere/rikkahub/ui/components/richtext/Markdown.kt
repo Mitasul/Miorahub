@@ -30,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.fastForEachIndexed
 import androidx.core.net.toUri
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
@@ -213,53 +211,6 @@ fun MarkdownBlock(
         )
     }
 
-    if (streaming && content.length >= STREAMING_SPLIT_THRESHOLD) {
-        val (frozenSegments, activeTail) = remember(content) {
-            splitStreamingMarkdownSegments(content)
-        }
-        if (frozenSegments.isNotEmpty()) {
-            Column(
-                modifier = modifier.padding(horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(theme.blockSpacing),
-            ) {
-                frozenSegments.fastForEachIndexed { index, segment ->
-                    key(index) {
-                        MaterialMarkdown(
-                            content = segment,
-                            // BetterMarkdown 中非首块标题自带 blockSpacing / 2 额外顶距；分段后补齐该间距确保流式结束合并时 0 像素跳动
-                            modifier = if (index > 0 && startsWithAtxHeading(segment)) {
-                                Modifier.padding(top = theme.blockSpacing / 2)
-                            } else {
-                                Modifier
-                            },
-                            style = style,
-                            theme = theme,
-                            components = components,
-                            streaming = false,
-                        )
-                    }
-                }
-                if (activeTail.isNotEmpty()) {
-                    key(frozenSegments.size) {
-                        MaterialMarkdown(
-                            content = activeTail,
-                            modifier = if (startsWithAtxHeading(activeTail)) {
-                                Modifier.padding(top = theme.blockSpacing / 2)
-                            } else {
-                                Modifier
-                            },
-                            style = style,
-                            theme = theme,
-                            components = components,
-                            streaming = true,
-                        )
-                    }
-                }
-            }
-            return
-        }
-    }
-
     MaterialMarkdown(
         content = content,
         modifier = modifier.padding(horizontal = 4.dp),
@@ -268,168 +219,6 @@ fun MarkdownBlock(
         components = components,
         streaming = streaming,
     )
-}
-
-private const val STREAMING_SPLIT_THRESHOLD = 1400
-private const val MIN_FROZEN_SEGMENT_CHARS = 1000
-private const val MIN_ACTIVE_TAIL_CHARS = 360
-
-/**
- * 长正文流式生成时从左向右单调切分已彻底闭合的顶层章节/段落：
- * - 严格避开未闭合代码块（``` / ~~~）、公式块（$$）、<details> 折叠块，以及列表续项、引用块、表格与引用链接定义；
- * - 切出的前缀段内容恒定不变（由 Compose key 跳过全部解析、排版与 StaticLayout 测量），
- *   仅末尾活跃段随流式增量更新，使数千上万字长文流式输出保持 O(1) 主线程耗时。
- */
-internal fun splitStreamingMarkdownSegments(content: String): Pair<List<String>, String> {
-    if (content.length < STREAMING_SPLIT_THRESHOLD) return emptyList<String>() to content
-    val safeScanEnd = content.length - MIN_ACTIVE_TAIL_CHARS
-    if (safeScanEnd < MIN_FROZEN_SEGMENT_CHARS) return emptyList<String>() to content
-
-    val frozen = ArrayList<String>(4)
-    var segmentStart = 0
-    var openFenceChar = '\u0000'
-    var openFenceLen = 0
-    var mathEndMarker: String? = null
-    var detailsDepth = 0
-    var prevLineBlank = false
-
-    var lineStart = 0
-    while (lineStart < safeScanEnd) {
-        val nl = content.indexOf('\n', lineStart)
-        val lineEnd = if (nl < 0) content.length else nl
-        val trimmedEnd = if (lineEnd > lineStart && content[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
-
-        var firstNonSpace = lineStart
-        var leadingSpaces = 0
-        while (firstNonSpace < trimmedEnd && (content[firstNonSpace] == ' ' || content[firstNonSpace] == '\t')) {
-            leadingSpaces += if (content[firstNonSpace] == ' ') 1 else 4
-            firstNonSpace++
-        }
-        val isBlank = firstNonSpace == trimmedEnd
-
-        if (!isBlank &&
-            openFenceChar == '\u0000' &&
-            mathEndMarker == null &&
-            detailsDepth == 0 &&
-            prevLineBlank &&
-            lineStart - segmentStart >= MIN_FROZEN_SEGMENT_CHARS &&
-            leadingSpaces == 0 &&
-            isSafeTopLevelBlockStart(content, lineStart, trimmedEnd)
-        ) {
-            val seg = content.substring(segmentStart, lineStart).trimEnd('\r', '\n')
-            if (seg.isNotEmpty()) {
-                frozen.add(seg)
-                segmentStart = lineStart
-            }
-        }
-
-        // 更新代码围栏状态
-        if (!isBlank && leadingSpaces < 4 && firstNonSpace + 3 <= trimmedEnd) {
-            val ch = content[firstNonSpace]
-            if (ch == '`' || ch == '~') {
-                var run = 0
-                while (firstNonSpace + run < trimmedEnd && content[firstNonSpace + run] == ch) run++
-                if (run >= 3) {
-                    if (openFenceLen == 0) {
-                        val infoHasBacktick = ch == '`' &&
-                            content.indexOf('`', firstNonSpace + run).let { it in 0 until trimmedEnd }
-                        if (!infoHasBacktick) {
-                            openFenceChar = ch
-                            openFenceLen = run
-                        }
-                    } else if (ch == openFenceChar && run >= openFenceLen) {
-                        var rest = firstNonSpace + run
-                        while (rest < trimmedEnd && (content[rest] == ' ' || content[rest] == '\t')) rest++
-                        if (rest == trimmedEnd) {
-                            openFenceChar = '\u0000'
-                            openFenceLen = 0
-                        }
-                    }
-                }
-            }
-        }
-
-        // 代码围栏外更新公式块（$$ / \[）与 <details> 深度
-        if (openFenceLen == 0 && !isBlank) {
-            var lastNonWs = trimmedEnd - 1
-            while (lastNonWs > firstNonSpace && content[lastNonWs].isWhitespace()) lastNonWs--
-            val activeEnd = lastNonWs + 1
-            if (mathEndMarker != null) {
-                val marker = mathEndMarker
-                if (activeEnd - firstNonSpace >= marker.length &&
-                    content.regionMatches(activeEnd - marker.length, marker, 0, marker.length)
-                ) {
-                    mathEndMarker = null
-                }
-            } else if (activeEnd - firstNonSpace >= 2) {
-                if (content[firstNonSpace] == '$' && content[firstNonSpace + 1] == '$') {
-                    val closedSameLine = activeEnd - firstNonSpace >= 4 &&
-                        content[activeEnd - 1] == '$' &&
-                        content[activeEnd - 2] == '$'
-                    if (!closedSameLine) mathEndMarker = "$$"
-                } else if (content[firstNonSpace] == '\\' && content[firstNonSpace + 1] == '[') {
-                    val closedSameLine = activeEnd - firstNonSpace >= 4 &&
-                        content[activeEnd - 1] == ']' &&
-                        content[activeEnd - 2] == '\\'
-                    if (!closedSameLine) mathEndMarker = "\\]"
-                }
-            }
-            if (content.indexOf('<', firstNonSpace).let { it in 0 until trimmedEnd }) {
-                val lineSlice = content.substring(firstNonSpace, trimmedEnd)
-                if (lineSlice.contains("<details", ignoreCase = true)) detailsDepth++
-                if (lineSlice.contains("</details", ignoreCase = true)) {
-                    detailsDepth = (detailsDepth - 1).coerceAtLeast(0)
-                }
-            }
-        }
-
-        prevLineBlank = isBlank
-        if (nl < 0) break
-        lineStart = nl + 1
-    }
-
-    if (frozen.isEmpty()) return emptyList<String>() to content
-    return frozen to content.substring(segmentStart)
-}
-
-private fun isSafeTopLevelBlockStart(text: String, start: Int, end: Int): Boolean {
-    if (start >= end) return false
-    val ch = text[start]
-    if (ch.isWhitespace()) return false
-    // 排除引用、表格、HTML 块和链接定义 [ref]:
-    if (ch == '>' || ch == '|' || ch == '<' || ch == '[') return false
-    // 排除无序列表项（保留分割线 ---/*** 以及 **加粗段首**）
-    if (ch == '-' || ch == '+' || ch == '*') {
-        if (ch == '*' && start + 2 < end && text[start + 1] == '*' && text[start + 2] != '*' && !text[start + 2].isWhitespace()) {
-            return true
-        }
-        return isHorizontalRuleLine(text, start, end, ch)
-    }
-    // 排除有序列表项（如 1. 或 1)）
-    if (ch in '0'..'9') {
-        var i = start
-        while (i < end && text[i] in '0'..'9') i++
-        if (i < end && (text[i] == '.' || text[i] == ')') && (i + 1 == end || text[i + 1].isWhitespace())) {
-            return false
-        }
-    }
-    return true
-}
-
-private fun isHorizontalRuleLine(text: String, start: Int, end: Int, marker: Char): Boolean {
-    var count = 0
-    for (i in start until end) {
-        val c = text[i]
-        if (c == marker) count++ else if (c != ' ' && c != '\t') return false
-    }
-    return count >= 3
-}
-
-private fun startsWithAtxHeading(text: String): Boolean {
-    if (text.isEmpty() || text[0] != '#') return false
-    var hashes = 0
-    while (hashes < text.length && hashes <= 6 && text[hashes] == '#') hashes++
-    return hashes in 1..6 && (hashes == text.length || text[hashes] == ' ' || text[hashes] == '\t' || text[hashes] == '\n')
 }
 
 /**

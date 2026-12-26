@@ -369,6 +369,7 @@ private fun MessagePartsBlock(
                         ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
                     }
                     ChainOfThought(
+                        modifier = Modifier.animateContentSize(),
                         steps = block.steps,
                         collapsedVisibleCount = collapsedVisibleCount,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
@@ -434,8 +435,10 @@ private fun MessagePartsBlock(
                                     role = role,
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = settings.displaySetting.bubbleOpacity),
                                     onClick = { onUserMessageClick?.invoke() },
-                                    // 用户气泡不占满整行，和助手的回复错开；不加 animateContentSize 避免 clipToBounds 裁切末行文字下沿
-                                    modifier = Modifier.padding(start = 24.dp),
+                                    // 用户气泡不占满整行，和助手的回复错开
+                                    modifier = Modifier
+                                        .padding(start = 24.dp)
+                                        .animateContentSize(),
                                 ) {
                                     MarkdownBlock(
                                         content = part.text.replaceRegexes(
@@ -447,32 +450,32 @@ private fun MessagePartsBlock(
                                     )
                                 }
                             } else {
-                                val rawContent = part.text.replaceRegexes(
-                                    assistant = assistant,
-                                    scope = AssistantAffectScope.ASSISTANT,
-                                    visual = true,
-                                )
                                 if (settings.displaySetting.showAssistantBubble) {
+                                    val content = part.text.replaceRegexes(
+                                        assistant = assistant,
+                                        scope = AssistantAffectScope.ASSISTANT,
+                                        visual = true,
+                                    )
                                     val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph
                                     // 拆成多个气泡只影响显示，消息本身还是一条
-                                    val paragraphs = remember(rawContent, splitByParagraph) {
+                                    val paragraphs = remember(content, splitByParagraph) {
                                         if (splitByParagraph) {
-                                            splitMarkdownParagraphs(rawContent).ifEmpty { listOf(rawContent) }
+                                            splitMarkdownParagraphs(content).ifEmpty { listOf(content) }
                                         } else {
-                                            listOf(rawContent)
+                                            listOf(content)
                                         }
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         paragraphs.fastForEachIndexed { index, paragraph ->
-                                            val activeBubble = streamingText && index == paragraphs.lastIndex
                                             key(index) {
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                                                    modifier = Modifier.animateContentSize(),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
-                                                        streaming = activeBubble,
+                                                        streaming = streamingText && index == paragraphs.lastIndex,
                                                         onClickCitation = handleClickCitation,
                                                     )
                                                 }
@@ -481,17 +484,22 @@ private fun MessagePartsBlock(
                                     }
                                 } else {
                                     MarkdownBlock(
-                                        content = rawContent,
+                                        content = part.text.replaceRegexes(
+                                            assistant = assistant,
+                                            scope = AssistantAffectScope.ASSISTANT,
+                                            visual = true,
+                                        ),
                                         streaming = streamingText,
                                         onClickCitation = handleClickCitation,
+                                        modifier = Modifier
+                                            .animateContentSize()
                                     )
                                 }
                             }
                         }
 
-                        // 流式吐字期间暂停挂载 BetterSelectionContainer，消除整段数十个 BetterText 节点每帧触发 onGloballyPositioned；
-                        // 生成结束或非末尾静态段落立即恢复完整跨段选择体验
-                        SelectableContent(enabled = !streamingText) {
+                        // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择
+                        SelectableContent {
                             textContent()
                         }
                     }

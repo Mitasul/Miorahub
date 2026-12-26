@@ -241,7 +241,17 @@ private fun ChatListNormal(
     selectionState: ChatSelectionState,
 ) {
     val scope = rememberCoroutineScope()
-    val loadingState by rememberUpdatedState(loading)
+    var followStreaming by remember { mutableStateOf(loading) }
+    LaunchedEffect(loading) {
+        if (loading) {
+            followStreaming = true
+        } else if (followStreaming) {
+            // 生成结束瞬间保留短暂跟随窗口，让 animateContentSize 与消息操作栏动画完整落底，防止末行被底栏遮挡
+            delay(350)
+            followStreaming = false
+        }
+    }
+    val followStreamingState by rememberUpdatedState(followStreaming)
     var isRecentScroll by remember { mutableStateOf(false) }
     val conversationUpdated by rememberUpdatedState(conversation)
     val density = LocalDensity.current
@@ -271,9 +281,14 @@ private fun ChatListNormal(
         }
     }
 
-    // 跟随回复模式下保持贴底状态：用户主动上滑才脱离贴底，滑回底部或未可继续下滚时恢复贴底；
-    // 避免单次代码块/长分块增长超过阈值导致 isAtBottom 误判脱离自动跟随而截断末行。
+    // 跟随回复模式下保持贴底状态：用户主动上滑才脱离贴底，滑回底部、发送新消息或未可继续下滚时恢复贴底；
+    // 避免单次代码块/长分块增长超过阈值导致误判脱离自动跟随而截断末行。
     var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(scrollAnchor.scrollRequest) {
+        if (scrollAnchor.scrollRequest > 0) {
+            stickToBottom = true
+        }
+    }
     LaunchedEffect(state) {
         snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (scrolling, canForward) ->
             if (!canForward) {
@@ -319,33 +334,18 @@ private fun ChatListNormal(
         modifier = Modifier
             .fillMaxSize(),
     ) {
-        // 停在底部时跟随输出；有置顶的用户消息时回复在它下面展开，不跟随
-        // 当底部占位项（ScrollBottomKey）已在可见视口内时，直接用 dispatchRawDelta 按精确像素差原地平移，
-        // 命中 Compose LazyListMeasureResult.tryToApplyScrollWithoutRemeasure，彻底消除 requestScrollToItem 的整表二次强制重测！
+        // 停在底部时跟随输出（配合上游 animateContentSize 逐帧平滑插值，由 requestScrollToItem 合并进下一帧单次布局）；
+        // 有置顶的用户消息时回复在它下面展开，不跟随
         LaunchedEffect(state) {
-            snapshotFlow {
-                val info = state.layoutInfo
-                val last = info.visibleItemsInfo.lastOrNull()
-                if (!state.canScrollForward || last == null) {
-                    0
-                } else if (last.index == info.totalItemsCount - 1) {
-                    val contentEnd = info.viewportEndOffset - info.afterContentPadding
-                    ((last.offset + last.size) - contentEnd).coerceAtLeast(1)
-                } else {
-                    Int.MAX_VALUE
-                }
-            }.collect { overflowPx ->
-                if (overflowPx > 0 && !state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null && stickToBottom) {
-                    if (overflowPx == Int.MAX_VALUE) {
-                        val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                        state.scrollToItem(target)
-                    } else {
-                        val consumed = state.dispatchRawDelta(overflowPx.toFloat())
-                        if (consumed < 0.5f && state.canScrollForward) {
-                            val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            state.scrollToItem(target)
-                        }
-                    }
+            snapshotFlow { state.layoutInfo }.collect { info ->
+                if (info.visibleItemsInfo.isNotEmpty() &&
+                    state.canScrollForward &&
+                    !state.isScrollInProgress &&
+                    followStreamingState &&
+                    scrollAnchor.nodeId == null &&
+                    stickToBottom
+                ) {
+                    state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
                 }
             }
         }
@@ -386,7 +386,7 @@ private fun ChatListNormal(
             ) {
             itemsIndexed(
                 items = conversation.messageNodes,
-                key = { _, item -> item.id.toString() },
+                key = { _, item -> item.id },
                 contentType = { _, item -> item.role },
             ) { index, node ->
                 Column(
